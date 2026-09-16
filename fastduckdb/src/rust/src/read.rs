@@ -355,7 +355,9 @@ pub fn read_parquet(paths: &[String], col_filter: Option<&[String]>, n_threads: 
     let lazy_chunks: Mutex<Vec<(usize, usize, StringArray)>> = Mutex::new(Vec::new());
 
     // String batches go to this thread through a condvar queue (never std parking; see pool.rs).
-    let queue: Handoff<StringBatch> = Handoff::new(1, workers);
+    // A single worker runs inline on this thread, so its queue must never block.
+    let inline = workers <= 1;
+    let queue: Handoff<StringBatch> = Handoff::new(if inline { usize::MAX } else { 1 }, workers);
     let task = || {
         let _done = ProducerGuard(&queue);
         let run = || -> std::result::Result<(), String> {
@@ -394,7 +396,7 @@ pub fn read_parquet(paths: &[String], col_filter: Option<&[String]>, n_threads: 
     };
 
     // Workers decode; this (R main) thread converts strings, which needs the R API.
-    run_parallel(workers, &task, || {
+    let mut convert = || {
         while let Some((offset, arrays)) = queue.recv() {
             for (c, arr) in &arrays {
                 if let Err(e) = fill_strings(&kinds[*c], arr, &vectors[*c], offset, &mut levels[*c]) {
@@ -405,7 +407,13 @@ pub fn read_parquet(paths: &[String], col_filter: Option<&[String]>, n_threads: 
                 }
             }
         }
-    });
+    };
+    if inline {
+        task();
+        convert();
+    } else {
+        run_parallel(workers, &task, convert);
+    }
 
     if let Some(e) = main_error {
         return Err(e);
@@ -611,7 +619,11 @@ pub fn read_parquet_filtered(
             }
         }
     };
-    run_parallel(threads, &decode, || ());
+    if threads <= 1 {
+        decode();
+    } else {
+        run_parallel(threads, &decode, || ());
+    }
     if let Some(e) = first_error.into_inner().unwrap() {
         return Err(Error::Other(format!("Parquet read error: {}", e)));
     }
@@ -655,7 +667,8 @@ pub fn read_parquet_filtered(
         }
     };
     let mut main_error: Option<Error> = None;
-    run_parallel(threads.min(batches.len()), &fill, || {
+    let fill_workers = threads.min(batches.len());
+    let mut convert = || {
         for (b, (f, batch)) in batches.iter().enumerate() {
             for (c, kind) in kinds.iter().enumerate() {
                 let arr = batch.column(plans[*f].batch_indices[c]);
@@ -671,7 +684,13 @@ pub fn read_parquet_filtered(
                 }
             }
         }
-    });
+    };
+    if fill_workers <= 1 {
+        fill();
+        convert();
+    } else {
+        run_parallel(fill_workers, &fill, convert);
+    }
     if let Some(e) = main_error {
         return Err(e);
     }
