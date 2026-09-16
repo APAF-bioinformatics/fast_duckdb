@@ -157,9 +157,9 @@ fn dictionary_chars(values: &ArrayRef) -> Result<Robj> {
 struct Levels {
     index: HashMap<String, i32>,
     names: Vec<String>,
-    /// Last dictionary converted to R strings (values array address, CHARSXPs), reused while
-    /// consecutive batches share the same dictionary.
-    dict_cache: Option<(usize, Robj)>,
+    /// Last dictionary converted to R strings, reused while consecutive batches share the
+    /// same values array. Holding the `ArrayRef` keeps its address from being reused.
+    dict_cache: Option<(ArrayRef, Robj)>,
 }
 
 impl Levels {
@@ -189,12 +189,11 @@ fn fill_strings(kind: &Kind, arr: &ArrayRef, dst: &Robj, offset: usize, levels: 
     match (kind, arr.data_type()) {
         (Kind::Character, DataType::Dictionary(_, _)) => {
             let dict = arr.as_any_dictionary();
-            let key = std::sync::Arc::as_ptr(dict.values()) as *const u8 as usize;
             let chars = match &levels.dict_cache {
-                Some((k, chars)) if *k == key => chars.clone(),
+                Some((values, chars)) if std::sync::Arc::ptr_eq(values, dict.values()) => chars.clone(),
                 _ => {
                     let chars = dictionary_chars(dict.values())?;
-                    levels.dict_cache = Some((key, chars.clone()));
+                    levels.dict_cache = Some((dict.values().clone(), chars.clone()));
                     chars
                 }
             };
