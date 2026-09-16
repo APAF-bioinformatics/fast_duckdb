@@ -11,5 +11,7 @@ This document records all external URLs referenced across the project.
 - **[7] Aeneas Verification Tool**: https://github.com/AeneasVerif/aeneas
 - **[8] Charon LLBC Compiler**: https://github.com/AeneasVerif/charon
 - **[9] extendr Project**: https://extendr.github.io
+- **[10] fast_duckdb Repository**: https://github.com/APAF-bioinformatics/fast_duckdb
 
 <!-- APAF Bioinformatics | references.md | Approved | 2026-09-16 -->
+
