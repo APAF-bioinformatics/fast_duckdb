@@ -15,6 +15,7 @@ use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::types::ColumnPath;
 
 use crate::reader::{ColumnVector, ParquetTable};
+use fast_duckdb_core::partition;
 
 /// Parses compression string name into Parquet `Compression`.
 /// Unknown codec names are rejected rather than silently replaced.
@@ -141,6 +142,9 @@ fn skip_dictionary(dtype: &DataType) -> bool {
     matches!(dtype, DataType::Float16 | DataType::Float32 | DataType::Float64 | DataType::Timestamp(_, _))
 }
 
+/// Rows handed to a column encoder at a time, bounding transient copies (e.g. strings).
+pub const WRITE_SLICE_ROWS: usize = 65_536;
+
 /// Minimum cells (rows x columns) per worker thread; smaller tables use fewer threads.
 pub const MIN_CELLS_PER_THREAD: usize = 100_000;
 
@@ -197,7 +201,7 @@ pub fn write_columns_parallel<P: AsRef<Path>>(
         .map_err(|e| format!("Failed to convert schema: {}", e))?;
 
     let rg_size = opts.row_group_size.max(1);
-    let n_rg = num_rows.div_ceil(rg_size);
+    let n_rg = partition::calc_num_chunks(num_rows, rg_size);
     let n_threads = threads_for_cells(opts.n_threads, num_rows.saturating_mul(n_cols));
     let path = path.as_ref();
     let tmp = temp_sibling(path);
@@ -232,14 +236,20 @@ pub fn write_columns_parallel<P: AsRef<Path>>(
                     break;
                 }
                 let (rg, c, mut w) = jobs[j].lock().unwrap().take().unwrap();
-                let start = rg * rg_size;
-                let len = rg_size.min(num_rows - start);
-                let encoded = make_chunk(c, start, len).and_then(|chunk| {
-                    compute_leaves(schema.field(c), &chunk)
-                        .and_then(|leaves| leaves.iter().try_for_each(|leaf| w.write(leaf)))
-                        .and_then(|_| w.close())
-                        .map_err(|e| format!("Failed to encode column '{}': {}", schema.field(c).name(), e))
-                });
+                // Row ranges come from the Lean-verified partition primitives in fast_duckdb_core.
+                let start = partition::chunk_start(rg, rg_size);
+                let len = partition::chunk_len(rg, num_rows, rg_size);
+                let field = schema.field(c);
+                let encoded = (0..partition::calc_num_chunks(len, WRITE_SLICE_ROWS))
+                    .try_for_each(|k| {
+                        let offset = partition::chunk_start(k, WRITE_SLICE_ROWS);
+                        let rows = partition::chunk_len(k, len, WRITE_SLICE_ROWS);
+                        let chunk = make_chunk(c, start + offset, rows)?;
+                        compute_leaves(field, &chunk)
+                            .and_then(|leaves| leaves.iter().try_for_each(|leaf| w.write(leaf)))
+                            .map_err(|e| format!("Failed to encode column '{}': {}", field.name(), e))
+                    })
+                    .and_then(|_| w.close().map_err(|e| format!("Failed to encode column '{}': {}", field.name(), e)));
                 *results[j].lock().unwrap() = Some(encoded);
             };
             let workers = n_threads.min(jobs.len());
