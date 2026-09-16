@@ -382,3 +382,39 @@ test_that("Multiple files and directories read as one data.frame", {
   expect_error(read_parquet_fast(dir), "Schema mismatch")
   expect_error(read_parquet_fast(tempfile("empty_dir_that_does_not_exist")), "does not exist")
 })
+
+test_that("Parallel stream filter keeps input order, ranges, and pruning", {
+  dir <- tempfile("stream")
+  dir.create(dir)
+  out <- tempfile(fileext = ".parquet")
+  on.exit(unlink(c(dir, out), recursive = TRUE), add = TRUE)
+  n <- 90000L
+  df <- data.frame(
+    id = seq_len(n),
+    x = ifelse(seq_len(n) %% 17 == 0, NA, (seq_len(n) %% 500) / 5),
+    s = paste0("v", seq_len(n)),
+    stringsAsFactors = FALSE
+  )
+  bounds <- split(seq_len(n), rep(1:3, each = n / 3))
+  files <- file.path(dir, sprintf("in-%d.parquet", seq_along(bounds)))
+  invisible(Map(function(rows, f) write_parquet_fast(df[rows, ], f, row_group_size = 4000L), bounds, files))
+
+  expected <- function(keep) {
+    kept <- df[!is.na(keep) & keep, ]
+    rownames(kept) <- NULL
+    kept
+  }
+  kept <- stream_parquet_filter_fast(files, out, "x", 20, max_val = 40.5, n_threads = 3L)
+  want <- expected(df$x >= 20 & df$x <= 40.5)
+  expect_equal(kept, nrow(want))
+  expect_identical(read_parquet_fast(out, lazy_strings = FALSE), want)
+
+  # Row-group pruning on a sorted column; single worker gives the same file content.
+  kept <- stream_parquet_filter_fast(files, out, "id", 40001, max_val = 40010, n_threads = 1L)
+  expect_equal(kept, 10)
+  expect_identical(read_parquet_fast(out)$id, 40001:40010)
+
+  expect_equal(stream_parquet_filter_fast(files, out, "id", n + 1), 0)
+  expect_equal(nrow(read_parquet_fast(out)), 0L)
+  expect_error(stream_parquet_filter_fast(files, out, "id", 5, max_val = 1), "no smaller")
+})

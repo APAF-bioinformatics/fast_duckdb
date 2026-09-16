@@ -5,7 +5,7 @@ mod write;
 use extendr_api::prelude::*;
 use extendr_ffi as ffi;
 use fast_duckdb_engine::reader::{clear_metadata_cache, inspect_parquet_schema};
-use fast_duckdb_engine::stream::stream_parquet_filter;
+use fast_duckdb_engine::stream::stream_parquet_filter_range;
 use fast_duckdb_engine::writer::{parse_statistics, ParallelWriteOptions};
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
@@ -123,7 +123,9 @@ fn clear_metadata_cache_rust() {
 /// @param output_path Path to the merged output Parquet file.
 /// @param filter_col Name of the numeric column to filter on.
 /// @param min_val Minimum threshold value (inclusive).
+/// @param max_val Maximum threshold value (inclusive).
 /// @param compression Compression algorithm.
+/// @param n_threads Worker threads (0 = all cores).
 /// @export
 #[extendr]
 fn stream_parquet_filter_rust(
@@ -131,9 +133,12 @@ fn stream_parquet_filter_rust(
     output_path: &str,
     filter_col: &str,
     min_val: f64,
+    max_val: f64,
     compression: &str,
+    n_threads: i32,
 ) -> Result<f64> {
-    stream_parquet_filter(&input_paths, output_path, filter_col, min_val, compression)
+    let opts = ParallelWriteOptions { n_threads: resolve_threads(n_threads), ..Default::default() };
+    stream_parquet_filter_range(&input_paths, output_path, filter_col, min_val, max_val, compression, &opts)
         .map(|n| n as f64)
         .map_err(err("Stream filter error"))
 }

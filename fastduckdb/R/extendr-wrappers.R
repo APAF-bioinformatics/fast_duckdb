@@ -37,9 +37,11 @@ write_parquet_rust <- function(df, path, compression, n_rows, local_tz, row_grou
 #' @param output_path Path to the merged output Parquet file.
 #' @param filter_col Name of the numeric column to filter on.
 #' @param min_val Minimum threshold value (inclusive).
+#' @param max_val Maximum threshold value (inclusive).
 #' @param compression Compression algorithm.
+#' @param n_threads Worker threads (0 = all cores).
 #' @export
-stream_parquet_filter_rust <- function(input_paths, output_path, filter_col, min_val, compression) .Call(wrap__stream_parquet_filter_rust, input_paths, output_path, filter_col, min_val, compression)
+stream_parquet_filter_rust <- function(input_paths, output_path, filter_col, min_val, max_val, compression, n_threads) .Call(wrap__stream_parquet_filter_rust, input_paths, output_path, filter_col, min_val, max_val, compression, n_threads)
 
 #' Inspects schema of a Parquet file without materializing full data.
 #'

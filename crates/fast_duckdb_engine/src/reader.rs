@@ -139,39 +139,7 @@ impl ParquetReadPlan {
     /// kept; a row group is dropped only when its [min, max] misses a filter range or the
     /// column is entirely null (see `formal/Vetting/RowGroupPruning.lean`).
     pub fn prune_row_groups(&self, filters: &[(usize, f64, f64)]) -> Vec<usize> {
-        let meta = self.metadata.metadata();
-        let schema = self.metadata.schema();
-        let prunable: Vec<(usize, f64, f64)> = filters
-            .iter()
-            .filter(|(root, _, _)| {
-                matches!(
-                    schema.field(*root).data_type(),
-                    DataType::Int8
-                        | DataType::Int16
-                        | DataType::Int32
-                        | DataType::Int64
-                        | DataType::Float32
-                        | DataType::Float64
-                        | DataType::Date32
-                )
-            })
-            .filter_map(|&(root, lo, hi)| single_leaf(meta, root).map(|leaf| (leaf, lo, hi)))
-            .collect();
-        (0..self.num_row_groups())
-            .filter(|&rg| {
-                let group = meta.row_group(rg);
-                prunable.iter().all(|&(leaf, lo, hi)| {
-                    let Some(stats) = group.column(leaf).statistics() else { return true };
-                    if stats.null_count_opt() == Some(group.num_rows() as u64) {
-                        return false;
-                    }
-                    match stat_range(stats) {
-                        Some((min, max)) => min <= hi && lo <= max,
-                        None => true,
-                    }
-                })
-            })
-            .collect()
+        prune_row_groups(self.metadata.metadata(), self.metadata.schema(), filters)
     }
 
     /// Opens a reader over one row group, decoding only `roots` (sorted root column indices).
@@ -188,6 +156,42 @@ impl ParquetReadPlan {
             .build()
             .map_err(|e| format!("Failed to build record batch reader: {}", e))
     }
+}
+
+/// Row groups of a file that may hold rows satisfying every `(root column, lo, hi)` range,
+/// judged from column-chunk min/max statistics (see [`ParquetReadPlan::prune_row_groups`]).
+pub fn prune_row_groups(meta: &ParquetMetaData, schema: &Schema, filters: &[(usize, f64, f64)]) -> Vec<usize> {
+    let prunable: Vec<(usize, f64, f64)> = filters
+        .iter()
+        .filter(|(root, _, _)| {
+            matches!(
+                schema.field(*root).data_type(),
+                DataType::Int8
+                    | DataType::Int16
+                    | DataType::Int32
+                    | DataType::Int64
+                    | DataType::Float32
+                    | DataType::Float64
+                    | DataType::Date32
+            )
+        })
+        .filter_map(|&(root, lo, hi)| single_leaf(meta, root).map(|leaf| (leaf, lo, hi)))
+        .collect();
+    (0..meta.num_row_groups())
+        .filter(|&rg| {
+            let group = meta.row_group(rg);
+            prunable.iter().all(|&(leaf, lo, hi)| {
+                let Some(stats) = group.column(leaf).statistics() else { return true };
+                if stats.null_count_opt() == Some(group.num_rows() as u64) {
+                    return false;
+                }
+                match stat_range(stats) {
+                    Some((min, max)) => min <= hi && lo <= max,
+                    None => true,
+                }
+            })
+        })
+        .collect()
 }
 
 /// The single leaf column of a flat root column.

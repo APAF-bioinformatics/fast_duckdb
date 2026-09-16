@@ -170,18 +170,25 @@ write_parquet_fast <- function(df, path, compression = "snappy",
 #' Stream, Filter, and Merge Multiple Parquet Files in Rust
 #'
 #' Streams multiple Parquet files completely in Rust without materializing
-#' intermediate tables on the R heap. Columns are matched by name, so files may
-#' store them in different orders, but every file must have the same columns
-#' and types. Rows whose filter value is missing or NaN are dropped.
+#' intermediate tables on the R heap. Row groups are processed a window at a
+#' time: each window is decoded and filtered in parallel and written in input
+#' order, so memory stays bounded while all cores are used. Row groups whose
+#' min/max statistics rule out a match are skipped. Columns are matched by
+#' name, so files may store them in different orders, but every file must have
+#' the same columns and types. Rows whose filter value is missing or NaN are
+#' dropped.
 #'
 #' @param input_paths Character vector of paths to input Parquet files.
 #' @param output_path Output Parquet file path; must not be one of the inputs.
 #' @param filter_col Name of the numeric column to filter on.
 #' @param min_val Minimum numeric threshold value (inclusive).
 #' @param compression Compression codec (default "snappy"; also "lz4", "zstd", "gzip", "none").
+#' @param max_val Maximum numeric threshold value (inclusive, default `Inf`).
+#' @param n_threads Number of worker threads; `0` uses all cores.
 #' @return Total count of rows written to output.
 #' @export
-stream_parquet_filter_fast <- function(input_paths, output_path, filter_col, min_val, compression = "snappy") {
+stream_parquet_filter_fast <- function(input_paths, output_path, filter_col, min_val, compression = "snappy",
+                                       max_val = Inf, n_threads = 0L) {
   valid_paths <- as.character(input_paths)
   if (length(valid_paths) == 0) {
     stop("At least one input file is required.")
@@ -196,12 +203,17 @@ stream_parquet_filter_fast <- function(input_paths, output_path, filter_col, min
   if (length(min_val) != 1 || is.na(as.numeric(min_val))) {
     stop("`min_val` must be a single non-missing number.")
   }
+  if (length(max_val) != 1 || is.na(as.numeric(max_val)) || as.numeric(max_val) < as.numeric(min_val)) {
+    stop("`max_val` must be a single number no smaller than `min_val`.")
+  }
   stream_parquet_filter_rust(
     input_paths = valid_paths,
     output_path = output_path,
     filter_col = as.character(filter_col),
     min_val = as.numeric(min_val),
-    compression = compression
+    max_val = as.numeric(max_val),
+    compression = compression,
+    n_threads = as.integer(n_threads)
   )
 }
 
