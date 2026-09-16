@@ -56,12 +56,15 @@ fast_duckdb/
 - **Parallel, Low-Copy I/O**:
   - *Writes*: numeric columns are handed to the encoder without copying; each (row group, column) job builds and compresses its own data on a worker thread, including string copies and `NA` scans.
   - *Reads*: row groups (and column groups within them) are decoded in parallel straight into preallocated R vectors, with nulls patched 64 bits at a time.
-- **Lazy Strings**: plain string columns are returned as ALTREP character vectors backed by the decoded Arrow buffers; R strings are created only when used. Dictionary-encoded strings are converted once per distinct value.
+- **Lazy Strings**: plain string columns are returned as ALTREP character vectors backed by the decoded Arrow buffers; R strings are created only when used. Subsetting (`x[i]`, `df[rows, ]`) keeps them lazy, and `write_parquet_fast()` writes them straight from Arrow, so read → filter → write pipelines never build R strings. Dictionary-encoded strings are converted once per distinct value.
+- **Filter Pushdown**: `read_parquet_fast(filter = list(col = c(lo, hi)))` skips row groups using min/max statistics and filters rows in Rust before anything is allocated in R.
+- **Multi-File Reads**: a vector of files or a directory is read into one data.frame in a single parallel pass (no `rbind`).
+- **Fork-Safe Worker Pool**: one persistent thread pool per process; safe inside `parallel::mclapply` children.
 - **Adaptive Encoding**: dictionary encoding is skipped for float/timestamp columns and for string/integer columns whose estimated dictionary would overflow the page limit.
 - **Metadata Cache**: Parquet footers are cached per file version (path, size, mtime, inode) for fast repeated reads.
 - **Type Fidelity**: round-trips factors (with level order), `Date`, `POSIXct` (with time zone) and `integer64`; reads DuckDB/Arrow narrow integers, floats, decimals, dates, timestamps and dictionary columns. Unsupported types raise an error.
 - **Safe Writes & Filters**: output is written to a temporary file and renamed into place; stream filters refuse to overwrite their inputs and reject mismatched schemas.
-- **Formally Verified Core**: 25 Lean 4 theorems cover bitmap sizing, overflow-free chunk counting, chunk bounds, schema tags and dictionary heuristics with zero axiom leaks.
+- **Formally Verified Core**: 25 Lean 4 theorems cover bitmap sizing, overflow-free chunk counting, chunk bounds, schema tags and dictionary heuristics with zero axiom leaks; the writer uses the verified partition primitives for row-group and slice ranges. Performance ideas are vetted in Lean before implementation (`formal/Vetting/`).
 - **Loop-Free R**: R code follows functional standards (`lapply` / `purrr`).
 
 ---
@@ -71,11 +74,13 @@ fast_duckdb/
 ```r
 library(fastduckdb)
 
-write_parquet_fast(df, "data.parquet", compression = "zstd",
+write_parquet_fast(df, "data.parquet", compression = "zstd",    # or "snappy", "lz4", "gzip", "none"
                    row_group_size = 262144L, n_threads = 0L)   # 0 = all cores
 
 df  <- read_parquet_fast("data.parquet")                         # lazy strings by default
 sub <- read_parquet_fast("data.parquet", columns = c("id", "score"))
+hit <- read_parquet_fast("data.parquet", filter = list(score = c(50, Inf)))
+all <- read_parquet_fast("results/")                             # every .parquet file below results/
 eag <- read_parquet_fast("data.parquet", lazy_strings = FALSE)   # materialise strings now
 
 parquet_schema_fast("data.parquet")
@@ -89,23 +94,26 @@ clear_parquet_cache()
 ## Performance
 
 Fresh R process per case, median of 5 runs, snappy compression, 10-core Apple Silicon Mac,
-DuckDB 1.4.4 via `duckdb_register()` + `COPY` (write) and `dbGetQuery()` (read):
+DuckDB 1.4.4 via `duckdb_register()` + `COPY` (write) and `dbGetQuery()` (read). "+MB" is peak
+resident memory above the process baseline.
 
 | Task | `fastduckdb` | DuckDB (DBI) |
 | :--- | :--- | :--- |
-| Write 2M rows × 5 numeric cols | **0.17 s** | 0.30 s |
-| Read 2M rows × 5 numeric cols | **0.032 s** | 0.044 s |
-| Write 1M rows × 4 text cols | **0.074 s** | 0.165 s |
-| Read 1M rows × 4 text cols (lazy) | **0.024 s** | 0.204 s |
-| … and touch every string | **0.145 s** | 0.251 s |
-| Write 50k rows × 200 cols | **0.27 s** | 0.41 s |
-| Read 50k rows × 200 cols | **0.042 s** | 0.066 s |
-| Read 2 of 200 cols | **0.001 s** | 0.004 s |
+| Write 2M rows × 5 numeric cols | **0.040 s** (+66 MB) | 0.164 s (+66 MB) |
+| Read 2M rows × 5 numeric cols | **0.027 s** (+180 MB) | 0.045 s (+272 MB) |
+| Write 1M rows × 4 text cols | **0.040 s** (+88 MB) | 0.139 s (+98 MB) |
+| Read 1M rows × 4 text cols (lazy) | **0.016 s** (+139 MB) | 0.144 s (+344 MB) |
+| … and touch every string | **0.124 s** (+249 MB) | 0.196 s (+334 MB) |
+| Write 50k rows × 200 cols | **0.032 s** (+152 MB) | 0.174 s (+438 MB) |
+| Read 50k rows × 200 cols | **0.035 s** (+346 MB) | 0.067 s (+588 MB) |
+| Read 2 of 200 cols | **0.001 s** | 0.002 s |
+| 30 × write+read of 1M text rows | **5.2 s**, RSS 426 MB | 11.4 s, RSS 588 MB |
+| Read → filter → write, 1M text rows | **0.079 s** | 0.288 s |
+| Read 5% id range of 2M rows (`filter`) | **0.008 s** | 0.007 s (`WHERE`) |
+| Read 10 files × 100k rows | **0.025 s** lazy / 0.060 s eager | 0.149 s (glob); `lapply`+`rbind` 0.183 s |
 
-Peak memory is lower than DuckDB for reads and for wide writes, and higher for numeric/text-heavy
-writes. Timings were taken on a heavily loaded machine, so treat them as relative. Full results and
-memory figures: [fastduckdb/README.md](fastduckdb/README.md). Reproduce with the scripts in
-[`benchmarks/`](benchmarks/).
+Timings vary with machine load and disk throughput; full details and memory notes are in
+[fastduckdb/README.md](fastduckdb/README.md). Reproduce with the scripts in [`benchmarks/`](benchmarks/).
 
 ---
 

@@ -57,30 +57,41 @@ In high-throughput R workloads (e.g., iterative omics pipelines, Shiny apps, par
 
 Measured on a 10-core Apple Silicon Mac (R 4.5, duckdb 1.4.4), each case in a fresh R process,
 median of 5 runs, snappy compression. DuckDB uses `duckdb_register()` + `COPY ... TO` for writes
-and `dbGetQuery("SELECT * FROM 'file.parquet'")` for reads, reading its own files.
+and `dbGetQuery("SELECT * FROM 'file.parquet'")` for reads. "+MB" is peak resident memory above
+the process baseline.
 
-| Task | `fastduckdb` time / peak RSS | DuckDB (DBI) time / peak RSS |
+| Task | `fastduckdb` | DuckDB (DBI) |
 | :--- | :--- | :--- |
-| Write 2M rows × 5 numeric cols | **0.17 s** / 341 MB | 0.30 s / 308 MB |
-| Read the same | **0.032 s** / 306 MB | 0.044 s / 373 MB |
-| Write 1M rows × 4 text cols | **0.074 s** / 393 MB | 0.165 s / 359 MB |
-| Read the same (lazy strings, default) | **0.024 s** / 273 MB | 0.204 s / 510 MB |
-| Read the same and touch every string | **0.145 s** / 386 MB | 0.251 s / 461 MB |
-| Read the same, `lazy_strings = FALSE` | **0.089 s** / 361 MB | — |
-| Write 50k rows × 200 cols | **0.27 s** / 364 MB | 0.41 s / 683 MB |
-| Read the same | **0.042 s** / 577 MB | 0.066 s / 785 MB |
-| Read 2 of 200 cols | **0.001 s** / 121 MB | 0.004 s / 122 MB |
+| Write 2M rows × 5 numeric cols | **0.040 s** (+66 MB) | 0.164 s (+66 MB) |
+| Read the same | **0.027 s** (+180 MB) | 0.045 s (+272 MB) |
+| Write 1M rows × 4 text cols | **0.040 s** (+88 MB) | 0.139 s (+98 MB) |
+| Read the same (lazy strings, default) | **0.016 s** (+139 MB) | 0.144 s (+344 MB) |
+| Read the same and touch every string | **0.124 s** (+249 MB) | 0.196 s (+334 MB) |
+| Read the same, `lazy_strings = FALSE` | **0.065 s** (+281 MB) | — |
+| Write 50k rows × 200 cols | **0.032 s** (+152 MB) | 0.174 s (+438 MB) |
+| Read the same | **0.035 s** (+346 MB) | 0.067 s (+588 MB) |
+| Read 2 of 200 cols | **0.001 s** | 0.002 s |
+| 30 × write+read of 1M text rows | **5.2 s**, final RSS 426 MB | 11.4 s, final RSS 588 MB |
+| Read → `df[rows, ]` → write, 1M text rows | **0.079 s** | 0.288 s |
+| 5% id range of 2M rows via `filter` | **0.008 s** | 0.007 s (SQL `WHERE`) |
+| Half of 1M text rows via `filter` | **0.055 s** | 0.136 s (SQL `WHERE`) |
+| 10 files × 100k rows | **0.025 s** lazy / 0.060 s eager | 0.149 s (glob) |
 
-These timings were taken on a heavily loaded machine (load average 70–90), so absolute numbers are
-noisy; relative ordering was consistent across runs.
+Timings depend on machine load and disk throughput: on a heavily loaded machine with throttled
+disk writes, writes were I/O-bound for both engines (fastduckdb 0.07–0.27 s, DuckDB 0.17–0.41 s).
 
-Lazy strings: plain (non-dictionary) string columns are returned as ALTREP vectors backed by the
-decoded Arrow buffers. R strings are created on access, and the column is converted in full on the
-first bulk operation, so total work is never more than an eager read plus a small overhead.
+How it gets there:
 
-Writes still use more peak memory than DuckDB for string-heavy tables because strings must be
-copied out of R. Process RSS grows by a similar amount for both engines over repeated cycles
-(`benchmarks/benchmark_rss_memory.R`, which runs each engine in its own process).
+- **Writes** borrow R's numeric memory, build each row group's Arrow data on pool threads in
+  65,536-row slices, and skip dictionary encoding where it cannot pay off.
+- **Reads** decode row groups (and column groups) in parallel straight into R vectors; plain string
+  columns are lazy ALTREP vectors that stay lazy through subsetting and are written back from Arrow.
+- **Filters** skip row groups by min/max statistics and drop rows before R allocation.
+- **Many files** are read in one parallel pass into one set of vectors.
+
+Ideas are checked in Lean before they are built (`formal/Vetting/`). One idea, parallel positional
+file output, was proved correct but measured slower (the kernel serialises writers on a file) and
+was not kept.
 
 ---
 

@@ -8,7 +8,9 @@
   speed-up premise of (1) failed on measurement. Concurrent pwrite calls did not reduce
   wall time: plain writeBin of 72 MB took 0.18-0.20 s whether written as one file or as
   four files from four processes, i.e. the machine's buffered-write throughput (not our
-  code) is the bound. The Rust change was therefore not kept.
+  code) is the bound. Re-measured later with unthrottled I/O (72 MB in 0.013 s), concurrent
+  pwrite of 1 MB pieces to one file was slower than sequential writes (0.022-0.029 s with
+  2-8 threads): the kernel serialises writers on a file. The Rust change was not kept.
 
   <!-- APAF Bioinformatics | ParallelWrite.lean | Approved | 2026-09-17 -->
 -/
