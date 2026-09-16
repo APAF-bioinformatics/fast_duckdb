@@ -221,7 +221,7 @@ fn test_parallel_writer_and_read_plan() {
         n,
     )
     .unwrap();
-    let opts = ParallelWriteOptions { row_group_size: 1000, n_threads: 3 };
+    let opts = ParallelWriteOptions { row_group_size: 1000, n_threads: 3, ..Default::default() };
     assert_eq!(write_arrays_parallel(&path, &batch, "zstd", opts).unwrap(), n);
 
     let plan = plan_parquet_read(&path, Some(&["s".into(), "x".into()])).unwrap();

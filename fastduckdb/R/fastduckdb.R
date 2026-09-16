@@ -10,19 +10,44 @@
 #' Arrow schema (e.g. written from R factors) to factor. Other types (lists,
 #' structs, binary, time-of-day) raise an error.
 #'
+#' String columns that are not dictionary-encoded are returned as lazy
+#' (ALTREP) character vectors by default: R strings are created only when
+#' elements are used, and the whole column is converted on first bulk access.
+#' File metadata is cached per file version; see [clear_parquet_cache()].
+#'
 #' @param path Path to the Parquet file.
 #' @param columns Optional character vector of column names to project.
 #' @param n_threads Number of decoder threads; `0` uses all cores.
+#' @param lazy_strings Return plain string columns as lazy character vectors.
 #' @return A standard R data.frame.
 #' @export
-read_parquet_fast <- function(path, columns = NULL, n_threads = 0L) {
+read_parquet_fast <- function(path, columns = NULL, n_threads = 0L,
+                              lazy_strings = TRUE) {
   if (!file.exists(path)) {
     stop("File does not exist: ", path)
   }
   if (!is.null(columns)) {
     columns <- as.character(columns)
   }
-  read_parquet_rust(path = path, columns = columns, n_threads = as.integer(n_threads))
+  read_parquet_rust(
+    path = path,
+    columns = columns,
+    n_threads = as.integer(n_threads),
+    lazy_strings = isTRUE(lazy_strings)
+  )
+}
+
+#' Clear Cached Parquet Metadata
+#'
+#' `read_parquet_fast()` caches the footer metadata of recently read files,
+#' keyed by path, size, modification time and inode. The cache is refreshed
+#' automatically when a file changes; this clears it explicitly.
+#'
+#' @return `NULL`, invisibly.
+#' @export
+clear_parquet_cache <- function() {
+  clear_metadata_cache_rust()
+  invisible(NULL)
 }
 
 # Prepare a column for the Rust writer: UTF-8 strings and levels, POSIXlt as POSIXct.

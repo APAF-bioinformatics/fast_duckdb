@@ -61,14 +61,22 @@ and `dbGetQuery("SELECT * FROM 'file.parquet'")` for reads, reading its own file
 
 | Task | `fastduckdb` time / peak RSS | DuckDB (DBI) time / peak RSS |
 | :--- | :--- | :--- |
-| Write 2M rows × 5 numeric cols | **0.26 s** / 282 MB | 0.30 s / 234 MB |
-| Read the same | **0.023 s** / 299 MB | 0.032 s / 332 MB |
-| Write 1M rows × 4 text cols | **0.10 s** / 394 MB | 0.14 s / 300 MB |
-| Read the same | **0.069 s** / 466 MB | 0.159 s / 459 MB |
-| Write 50k rows × 200 cols | **0.22 s** / 312 MB | 0.39 s / 711 MB |
-| Read the same | **0.025 s** / 472 MB | 0.071 s / 728 MB |
-| Read 2 of 200 cols | **0.001 s** / 113 MB | 0.002 s / 114 MB |
-| 30 × write+read of 1M text rows | **8.4 s** | 10.6 s |
+| Write 2M rows × 5 numeric cols | **0.17 s** / 341 MB | 0.30 s / 308 MB |
+| Read the same | **0.032 s** / 306 MB | 0.044 s / 373 MB |
+| Write 1M rows × 4 text cols | **0.074 s** / 393 MB | 0.165 s / 359 MB |
+| Read the same (lazy strings, default) | **0.024 s** / 273 MB | 0.204 s / 510 MB |
+| Read the same and touch every string | **0.145 s** / 386 MB | 0.251 s / 461 MB |
+| Read the same, `lazy_strings = FALSE` | **0.089 s** / 361 MB | — |
+| Write 50k rows × 200 cols | **0.27 s** / 364 MB | 0.41 s / 683 MB |
+| Read the same | **0.042 s** / 577 MB | 0.066 s / 785 MB |
+| Read 2 of 200 cols | **0.001 s** / 121 MB | 0.004 s / 122 MB |
+
+These timings were taken on a heavily loaded machine (load average 70–90), so absolute numbers are
+noisy; relative ordering was consistent across runs.
+
+Lazy strings: plain (non-dictionary) string columns are returned as ALTREP vectors backed by the
+decoded Arrow buffers. R strings are created on access, and the column is converted in full on the
+first bulk operation, so total work is never more than an eager read plus a small overhead.
 
 Writes still use more peak memory than DuckDB for string-heavy tables because strings must be
 copied out of R. Process RSS grows by a similar amount for both engines over repeated cycles

@@ -167,3 +167,47 @@ test_that("Stream filter refuses to overwrite its own input", {
   expect_error(stream_parquet_filter_fast(character(0), tempfile(), "a", 1), "At least one input")
   expect_error(stream_parquet_filter_fast(f1, tempfile(), "a", NA), "non-missing")
 })
+
+test_that("Lazy string columns behave like ordinary character vectors", {
+  tmp_file <- tempfile(fileext = ".parquet")
+  rds_file <- tempfile(fileext = ".rds")
+  on.exit(unlink(c(tmp_file, rds_file)), add = TRUE)
+
+  n <- 50000L
+  u <- ifelse(seq_len(n) %% 9 == 0, NA_character_, paste0("id_", seq_len(n), "_é"))
+  write_parquet_fast(data.frame(u = u, stringsAsFactors = FALSE), tmp_file, row_group_size = 7000L)
+
+  lazy <- read_parquet_fast(tmp_file)$u
+  expect_true(is.character(lazy))
+  expect_equal(length(lazy), n)
+  expect_identical(lazy[c(1, 9, n)], u[c(1, 9, n)])
+  expect_identical(lazy, u)
+  expect_identical(read_parquet_fast(tmp_file, lazy_strings = FALSE)$u, u)
+
+  # Modification, sorting, matching and serialisation all see the right values.
+  modified <- read_parquet_fast(tmp_file)$u
+  modified[2] <- "changed"
+  expect_identical(modified[1:3], c(u[1], "changed", u[3]))
+  expect_identical(sort(read_parquet_fast(tmp_file)$u), sort(u))
+  expect_identical(match("id_7_é", read_parquet_fast(tmp_file)$u), 7L)
+  saveRDS(read_parquet_fast(tmp_file), rds_file)
+  expect_identical(readRDS(rds_file)$u, u)
+
+  # A lazy column can be written straight back out.
+  out <- tempfile(fileext = ".parquet")
+  on.exit(unlink(out), add = TRUE)
+  write_parquet_fast(read_parquet_fast(tmp_file), out)
+  expect_identical(read_parquet_fast(out)$u, u)
+})
+
+test_that("Metadata cache notices rewritten files", {
+  tmp_file <- tempfile(fileext = ".parquet")
+  on.exit(unlink(tmp_file), add = TRUE)
+
+  write_parquet_fast(data.frame(a = 1:3), tmp_file)
+  expect_equal(read_parquet_fast(tmp_file)$a, 1:3)
+  write_parquet_fast(data.frame(b = c("x", "y")), tmp_file)
+  expect_identical(read_parquet_fast(tmp_file), data.frame(b = c("x", "y")))
+  clear_parquet_cache()
+  expect_identical(read_parquet_fast(tmp_file)$b, c("x", "y"))
+})

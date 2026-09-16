@@ -10,8 +10,9 @@ NULL
 #' @param path Path to the Parquet file.
 #' @param columns Character vector of column names to select (optional).
 #' @param n_threads Decoder threads (0 = all cores).
+#' @param lazy_strings Return plain string columns as lazy ALTREP vectors.
 #' @export
-read_parquet_rust <- function(path, columns, n_threads) .Call(wrap__read_parquet_rust, path, columns, n_threads)
+read_parquet_rust <- function(path, columns, n_threads, lazy_strings) .Call(wrap__read_parquet_rust, path, columns, n_threads, lazy_strings)
 
 #' Writes an R data.frame to a Parquet file.
 #'
@@ -41,5 +42,9 @@ stream_parquet_filter_rust <- function(input_paths, output_path, filter_col, min
 #' @param path Path to Parquet file.
 #' @export
 parquet_schema_rust <- function(path) .Call(wrap__parquet_schema_rust, path)
+
+#' Clears the cache of Parquet file metadata.
+#' @export
+clear_metadata_cache_rust <- function() .Call(wrap__clear_metadata_cache_rust)
 
 # nolint end

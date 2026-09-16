@@ -45,7 +45,8 @@ fast_duckdb/
 - **No Reliance on Heavy R DuckDB / Arrow Packages**: Fully self-contained Rust engine compiling directly to native dynamic libraries via `extendr`.
 - **Formally Verified**: 21 Lean 4 theorems verify bit manipulation correctness, chunk bounds, schema inversion, ceiling soundness, and dictionary interning soundness with zero axiom leaks.
 - **Parallel, Low-Copy I/O**: Columns are encoded and row groups decoded on all cores; numeric R vectors are handed to the encoder without copying and filled in place on read.
-- **Faster than DuckDB via DBI**: 1.2–2.2x faster writes and 1.4–2.5x faster reads on 1–2M-row tables (see `fastduckdb/README.md`), with similar or lower peak memory on reads.
+- **Faster than DuckDB via DBI**: 1.5–2.2x faster writes and 1.4–8x faster reads on 1–2M-row tables (see `fastduckdb/README.md`), with lower peak memory on reads.
+- **Lazy Strings & Metadata Cache**: String columns are materialised on demand (ALTREP); file footers are cached per file version for fast repeated reads.
 - **Type Fidelity**: Round-trips factors, `Date`, `POSIXct` (with time zone) and `integer64`; reads DuckDB/Arrow narrow integers, floats, decimals, dates and timestamps.
 - **100% Loop-Free R**: Strictly compliant with functional R programming standards (`purrr` and `lapply`).
 

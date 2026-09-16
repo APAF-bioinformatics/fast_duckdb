@@ -150,35 +150,82 @@ impl ParquetReadPlan {
 }
 
 /// True when every row group stores the root column `root` only as dictionary-encoded data pages.
+/// Columns whose writer fell back to plain pages (typical for high-cardinality strings) are excluded,
+/// because decoding those as dictionaries would re-hash every value.
 fn is_dictionary_encoded(meta: &ParquetMetaData, root: usize) -> bool {
     let schema = meta.file_metadata().schema_descr();
     let leaves: Vec<usize> = (0..schema.num_columns())
         .filter(|&i| schema.get_column_root_idx(i) == root)
         .collect();
     let [leaf] = leaves[..] else { return false };
+    let is_dict = |e: &Encoding| matches!(e, Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY);
     meta.num_row_groups() > 0
         && meta.row_groups().iter().all(|rg| {
             let col = rg.column(leaf);
-            col.dictionary_page_offset().is_some()
-                && match col.page_encoding_stats() {
-                    Some(stats) => stats.iter().all(|s| {
-                        !matches!(s.page_type, parquet::basic::PageType::DATA_PAGE | parquet::basic::PageType::DATA_PAGE_V2)
-                            || matches!(s.encoding, Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY)
-                    }),
-                    None => true,
-                }
+            if col.dictionary_page_offset().is_none() {
+                return false;
+            }
+            if let Some(mask) = col.page_encoding_stats_mask() {
+                return mask.is_only(Encoding::RLE_DICTIONARY) || mask.is_only(Encoding::PLAIN_DICTIONARY);
+            }
+            if let Some(stats) = col.page_encoding_stats() {
+                return stats.iter().all(|s| {
+                    !matches!(s.page_type, parquet::basic::PageType::DATA_PAGE | parquet::basic::PageType::DATA_PAGE_V2)
+                        || is_dict(&s.encoding)
+                });
+            }
+            // Without page statistics, a PLAIN entry may be a fallback data page, so stay conservative.
+            let encodings: Vec<Encoding> = col.encodings().collect();
+            encodings.iter().any(is_dict) && !encodings.contains(&Encoding::PLAIN)
         })
 }
 
-/// Builds a read plan: resolves the projection and asks the decoder to keep
-/// dictionary-encoded string columns as dictionaries so each distinct value is converted once.
-pub fn plan_parquet_read<P: AsRef<Path>>(path: P, columns: Option<&[String]>) -> Result<ParquetReadPlan, String> {
-    let file = File::open(&path).map_err(|e| format!("Failed to open parquet file: {}", e))?;
+/// Per-file state shared by every read of an unchanged file.
+struct FilePlan {
+    metadata: ArrowReaderMetadata,
+    original_schema: SchemaRef,
+    row_group_offsets: Vec<usize>,
+}
+
+/// Identity of a file version: path, size, modification time and (on Unix) inode.
+#[derive(PartialEq, Eq, Clone)]
+struct FileKey {
+    path: std::path::PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    inode: u64,
+}
+
+impl FileKey {
+    fn of(path: &Path) -> Result<FileKey, String> {
+        let path = path.canonicalize().map_err(|e| format!("Failed to open parquet file: {}", e))?;
+        let meta = std::fs::metadata(&path).map_err(|e| format!("Failed to open parquet file: {}", e))?;
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+        #[cfg(not(unix))]
+        let inode = 0;
+        Ok(FileKey { path, len: meta.len(), modified: meta.modified().ok(), inode })
+    }
+}
+
+const PLAN_CACHE_SIZE: usize = 64;
+
+/// Most-recently-used metadata cache, so repeated reads skip footer parsing.
+static PLAN_CACHE: std::sync::Mutex<Vec<(FileKey, std::sync::Arc<FilePlan>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Drops all cached file metadata.
+pub fn clear_metadata_cache() {
+    PLAN_CACHE.lock().unwrap().clear();
+}
+
+fn load_file_plan(path: &Path) -> Result<FilePlan, String> {
+    let file = File::open(path).map_err(|e| format!("Failed to open parquet file: {}", e))?;
     let base = ArrowReaderMetadata::load(&file, ArrowReaderOptions::new())
         .map_err(|e| format!("Failed to parse parquet metadata: {}", e))?;
     let schema = base.schema().clone();
-    let (requested, selected, batch_indices) = resolve_projection(&schema, columns)?;
 
+    // Ask the decoder to keep dictionary-encoded strings as dictionaries so each
+    // distinct value is converted once.
     let hinted_fields: Vec<FieldRef> = schema
         .fields()
         .iter()
@@ -191,11 +238,7 @@ pub fn plan_parquet_read<P: AsRef<Path>>(path: P, columns: Option<&[String]>) ->
             _ => f.clone(),
         })
         .collect();
-    let dictionary_hinted = requested
-        .iter()
-        .map(|&i| hinted_fields[i].data_type() != schema.field(i).data_type())
-        .collect();
-    let hinted_schema: SchemaRef = std::sync::Arc::new(Schema::new_with_metadata(hinted_fields.clone(), schema.metadata().clone()));
+    let hinted_schema: SchemaRef = std::sync::Arc::new(Schema::new_with_metadata(hinted_fields, schema.metadata().clone()));
     let metadata = ArrowReaderMetadata::try_new(
         base.metadata().clone(),
         ArrowReaderOptions::new().with_schema(hinted_schema),
@@ -207,14 +250,46 @@ pub fn plan_parquet_read<P: AsRef<Path>>(path: P, columns: Option<&[String]>) ->
         let rows = usize::try_from(rg.num_rows()).map_err(|_| "Invalid row group size".to_string())?;
         row_group_offsets.push(row_group_offsets.last().unwrap() + rows);
     }
+    Ok(FilePlan { metadata, original_schema: schema, row_group_offsets })
+}
 
+fn cached_file_plan(path: &Path) -> Result<std::sync::Arc<FilePlan>, String> {
+    let key = FileKey::of(path)?;
+    {
+        let mut cache = PLAN_CACHE.lock().unwrap();
+        if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+            let entry = cache.remove(pos);
+            let plan = entry.1.clone();
+            cache.push(entry);
+            return Ok(plan);
+        }
+    }
+    let plan = std::sync::Arc::new(load_file_plan(&key.path)?);
+    let mut cache = PLAN_CACHE.lock().unwrap();
+    cache.retain(|(k, _)| k.path != key.path);
+    if cache.len() >= PLAN_CACHE_SIZE {
+        cache.remove(0);
+    }
+    cache.push((key, plan.clone()));
+    Ok(plan)
+}
+
+/// Builds a read plan for the requested columns. File metadata is cached per file version.
+pub fn plan_parquet_read<P: AsRef<Path>>(path: P, columns: Option<&[String]>) -> Result<ParquetReadPlan, String> {
+    let file_plan = cached_file_plan(path.as_ref())?;
+    let original = &file_plan.original_schema;
+    let hinted = file_plan.metadata.schema();
+    let (requested, selected, batch_indices) = resolve_projection(original, columns)?;
     Ok(ParquetReadPlan {
-        metadata,
-        fields: requested.iter().map(|&i| hinted_fields[i].clone()).collect(),
-        dictionary_hinted,
+        metadata: file_plan.metadata.clone(),
+        fields: requested.iter().map(|&i| hinted.fields()[i].clone()).collect(),
+        dictionary_hinted: requested
+            .iter()
+            .map(|&i| hinted.field(i).data_type() != original.field(i).data_type())
+            .collect(),
         batch_indices,
         requested_roots: requested,
-        row_group_offsets,
+        row_group_offsets: file_plan.row_group_offsets.clone(),
         selected_roots: selected,
     })
 }

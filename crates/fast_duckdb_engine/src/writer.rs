@@ -102,10 +102,12 @@ pub fn write_record_batch<P: AsRef<Path>>(batch: &RecordBatch, path: P, compress
 pub const DEFAULT_ROW_GROUP_SIZE: usize = 262_144;
 
 /// Tuning knobs for [`write_arrays_parallel`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ParallelWriteOptions {
     pub row_group_size: usize,
     pub n_threads: usize,
+    /// Columns written without dictionary encoding (e.g. mostly-unique strings).
+    pub no_dictionary: Vec<String>,
 }
 
 impl Default for ParallelWriteOptions {
@@ -113,6 +115,7 @@ impl Default for ParallelWriteOptions {
         Self {
             row_group_size: DEFAULT_ROW_GROUP_SIZE,
             n_threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+            no_dictionary: Vec::new(),
         }
     }
 }
@@ -122,21 +125,49 @@ fn skip_dictionary(dtype: &DataType) -> bool {
     matches!(dtype, DataType::Float16 | DataType::Float32 | DataType::Float64 | DataType::Timestamp(_, _))
 }
 
-/// Writes whole columns to Parquet, splitting them into row groups and encoding
-/// (row group, column) pairs on a pool of `n_threads` scoped threads.
+/// Minimum cells (rows x columns) per worker thread; smaller tables use fewer threads.
+pub const MIN_CELLS_PER_THREAD: usize = 100_000;
+
+/// Picks a thread count proportional to the amount of work.
+pub fn threads_for_cells(requested: usize, cells: usize) -> usize {
+    requested.clamp(1, (cells / MIN_CELLS_PER_THREAD).max(1))
+}
+
+/// Writes whole in-memory columns to Parquet in parallel. See [`write_columns_parallel`].
 pub fn write_arrays_parallel<P: AsRef<Path>>(
     path: P,
     batch: &RecordBatch,
     compression: &str,
     opts: ParallelWriteOptions,
 ) -> Result<usize, String> {
-    let schema = batch.schema();
-    let num_rows = batch.num_rows();
     let columns = batch.columns();
-    let n_cols = columns.len();
+    write_columns_parallel(path, batch.schema(), batch.num_rows(), compression, opts, &|c, start, len| {
+        Ok(columns[c].slice(start, len))
+    })
+}
+
+/// Produces rows `start..start + len` of column `col` as an Arrow array.
+pub type ChunkFn<'a> = dyn Fn(usize, usize, usize) -> Result<ArrayRef, String> + Sync + 'a;
+
+/// Writes `num_rows` rows to Parquet, splitting them into row groups and running
+/// (row group, column) jobs on a pool of scoped threads. Each job asks `make_chunk`
+/// for its rows, so column data can be built lazily on the worker threads.
+pub fn write_columns_parallel<P: AsRef<Path>>(
+    path: P,
+    schema: SchemaRef,
+    num_rows: usize,
+    compression: &str,
+    opts: ParallelWriteOptions,
+    make_chunk: &ChunkFn<'_>,
+) -> Result<usize, String> {
+    let n_cols = schema.fields().len();
 
     let mut builder = WriterProperties::builder().set_compression(parse_compression(compression)?);
-    for f in schema.fields().iter().filter(|f| skip_dictionary(f.data_type())) {
+    for f in schema
+        .fields()
+        .iter()
+        .filter(|f| skip_dictionary(f.data_type()) || opts.no_dictionary.contains(f.name()))
+    {
         builder = builder.set_column_dictionary_enabled(ColumnPath::from(f.name().as_str()), false);
     }
     let mut props = builder.build();
@@ -149,7 +180,7 @@ pub fn write_arrays_parallel<P: AsRef<Path>>(
 
     let rg_size = opts.row_group_size.max(1);
     let n_rg = num_rows.div_ceil(rg_size);
-    let n_threads = opts.n_threads.max(1);
+    let n_threads = threads_for_cells(opts.n_threads, num_rows.saturating_mul(n_cols));
     let path = path.as_ref();
     let tmp = temp_sibling(path);
 
@@ -187,11 +218,12 @@ pub fn write_arrays_parallel<P: AsRef<Path>>(
                         let (rg, c, mut w) = jobs[j].lock().unwrap().take().unwrap();
                         let start = rg * rg_size;
                         let len = rg_size.min(num_rows - start);
-                        let slice = columns[c].slice(start, len);
-                        let encoded = compute_leaves(schema.field(c), &slice)
-                            .and_then(|leaves| leaves.iter().try_for_each(|leaf| w.write(leaf)))
-                            .and_then(|_| w.close())
-                            .map_err(|e| format!("Failed to encode column '{}': {}", schema.field(c).name(), e));
+                        let encoded = make_chunk(c, start, len).and_then(|chunk| {
+                            compute_leaves(schema.field(c), &chunk)
+                                .and_then(|leaves| leaves.iter().try_for_each(|leaf| w.write(leaf)))
+                                .and_then(|_| w.close())
+                                .map_err(|e| format!("Failed to encode column '{}': {}", schema.field(c).name(), e))
+                        });
                         *results[j].lock().unwrap() = Some(encoded);
                     });
                 }
