@@ -10,7 +10,7 @@ use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use parquet::arrow::arrow_writer::{compute_leaves, ArrowColumnChunk, ArrowRowGroupWriterFactory};
 use parquet::arrow::{add_encoded_arrow_schema_to_metadata, ArrowSchemaConverter, ArrowWriter};
 use parquet::basic::Compression;
-use parquet::file::properties::WriterProperties;
+use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::types::ColumnPath;
 
@@ -21,20 +21,33 @@ use crate::reader::{ColumnVector, ParquetTable};
 pub fn parse_compression(comp: &str) -> Result<Compression, String> {
     match comp.to_lowercase().as_str() {
         "snappy" => Ok(Compression::SNAPPY),
+        "lz4" | "lz4_raw" => Ok(Compression::LZ4_RAW),
         "zstd" => Ok(Compression::ZSTD(Default::default())),
         "gzip" => Ok(Compression::GZIP(Default::default())),
         "uncompressed" | "none" => Ok(Compression::UNCOMPRESSED),
         other => Err(format!(
-            "Unsupported compression '{}': use one of snappy, zstd, gzip, none",
+            "Unsupported compression '{}': use one of snappy, lz4, zstd, gzip, none",
             other
         )),
     }
 }
 
-/// Builds writer properties for the given codec name.
+/// Parses a statistics level: "chunk" (per column chunk, used by readers to skip row
+/// groups), "page" (also per page, plus a page index) or "none".
+pub fn parse_statistics(level: &str) -> Result<EnabledStatistics, String> {
+    match level.to_lowercase().as_str() {
+        "chunk" => Ok(EnabledStatistics::Chunk),
+        "page" => Ok(EnabledStatistics::Page),
+        "none" => Ok(EnabledStatistics::None),
+        other => Err(format!("Unsupported statistics level '{}': use one of chunk, page, none", other)),
+    }
+}
+
+/// Builds writer properties for the given codec name, with chunk-level statistics.
 pub fn writer_properties(compression: &str) -> Result<WriterProperties, String> {
     Ok(WriterProperties::builder()
         .set_compression(parse_compression(compression)?)
+        .set_statistics_enabled(EnabledStatistics::Chunk)
         .build())
 }
 
@@ -108,6 +121,8 @@ pub struct ParallelWriteOptions {
     pub n_threads: usize,
     /// Columns written without dictionary encoding (e.g. mostly-unique strings).
     pub no_dictionary: Vec<String>,
+    /// Statistics granularity; chunk-level is enough for row-group pruning and cheaper.
+    pub statistics: EnabledStatistics,
 }
 
 impl Default for ParallelWriteOptions {
@@ -116,6 +131,7 @@ impl Default for ParallelWriteOptions {
             row_group_size: DEFAULT_ROW_GROUP_SIZE,
             n_threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
             no_dictionary: Vec::new(),
+            statistics: EnabledStatistics::Chunk,
         }
     }
 }
@@ -162,7 +178,9 @@ pub fn write_columns_parallel<P: AsRef<Path>>(
 ) -> Result<usize, String> {
     let n_cols = schema.fields().len();
 
-    let mut builder = WriterProperties::builder().set_compression(parse_compression(compression)?);
+    let mut builder = WriterProperties::builder()
+        .set_compression(parse_compression(compression)?)
+        .set_statistics_enabled(opts.statistics);
     for f in schema
         .fields()
         .iter()
@@ -208,26 +226,28 @@ pub fn write_columns_parallel<P: AsRef<Path>>(
                 (0..jobs.len()).map(|_| Mutex::new(None)).collect();
             let next = AtomicUsize::new(0);
 
-            std::thread::scope(|scope| {
-                for _ in 0..n_threads.min(jobs.len()) {
-                    scope.spawn(|| loop {
-                        let j = next.fetch_add(1, Ordering::Relaxed);
-                        if j >= jobs.len() {
-                            break;
-                        }
-                        let (rg, c, mut w) = jobs[j].lock().unwrap().take().unwrap();
-                        let start = rg * rg_size;
-                        let len = rg_size.min(num_rows - start);
-                        let encoded = make_chunk(c, start, len).and_then(|chunk| {
-                            compute_leaves(schema.field(c), &chunk)
-                                .and_then(|leaves| leaves.iter().try_for_each(|leaf| w.write(leaf)))
-                                .and_then(|_| w.close())
-                                .map_err(|e| format!("Failed to encode column '{}': {}", schema.field(c).name(), e))
-                        });
-                        *results[j].lock().unwrap() = Some(encoded);
-                    });
+            let work = || loop {
+                let j = next.fetch_add(1, Ordering::Relaxed);
+                if j >= jobs.len() {
+                    break;
                 }
-            });
+                let (rg, c, mut w) = jobs[j].lock().unwrap().take().unwrap();
+                let start = rg * rg_size;
+                let len = rg_size.min(num_rows - start);
+                let encoded = make_chunk(c, start, len).and_then(|chunk| {
+                    compute_leaves(schema.field(c), &chunk)
+                        .and_then(|leaves| leaves.iter().try_for_each(|leaf| w.write(leaf)))
+                        .and_then(|_| w.close())
+                        .map_err(|e| format!("Failed to encode column '{}': {}", schema.field(c).name(), e))
+                });
+                *results[j].lock().unwrap() = Some(encoded);
+            };
+            let workers = n_threads.min(jobs.len());
+            if workers <= 1 {
+                work();
+            } else {
+                crate::pool::run_parallel(workers, &work, || ());
+            }
 
             let mut chunks = results.into_iter().map(|m| m.into_inner().unwrap().unwrap());
             for _ in &window {

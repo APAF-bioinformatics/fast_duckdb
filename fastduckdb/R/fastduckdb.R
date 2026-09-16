@@ -75,13 +75,19 @@ prepare_column <- function(x) {
 #'
 #' @param df An R data.frame or named list of equal-length vectors.
 #' @param path Destination path for the Parquet file.
-#' @param compression Compression codec: "snappy" (default), "zstd", "gzip", or "none".
+#' @param compression Compression codec: "snappy" (default), "lz4", "zstd",
+#'   "gzip", or "none". LZ4 is the fastest to decompress; zstd gives the
+#'   smallest files.
 #' @param row_group_size Rows per Parquet row group.
 #' @param n_threads Number of encoder threads; `0` uses all cores.
+#' @param statistics Column statistics to store: "chunk" (default; min/max per
+#'   row group, which DuckDB and Arrow use to skip data), "page" (also per page,
+#'   with a page index; slower to write) or "none".
 #' @return The number of rows written.
 #' @export
 write_parquet_fast <- function(df, path, compression = "snappy",
-                               row_group_size = 262144L, n_threads = 0L) {
+                               row_group_size = 262144L, n_threads = 0L,
+                               statistics = "chunk") {
   if (!is.data.frame(df) && !is.list(df)) {
     stop("Input must be a data.frame or named list of vectors.")
   }
@@ -98,7 +104,8 @@ write_parquet_fast <- function(df, path, compression = "snappy",
     n_rows = as.numeric(n_rows),
     local_tz = local_tz,
     row_group_size = as.numeric(row_group_size),
-    n_threads = as.integer(n_threads)
+    n_threads = as.integer(n_threads),
+    statistics = as.character(statistics)
   )
 }
 
@@ -113,7 +120,7 @@ write_parquet_fast <- function(df, path, compression = "snappy",
 #' @param output_path Output Parquet file path; must not be one of the inputs.
 #' @param filter_col Name of the numeric column to filter on.
 #' @param min_val Minimum numeric threshold value (inclusive).
-#' @param compression Compression codec (default "snappy").
+#' @param compression Compression codec (default "snappy"; also "lz4", "zstd", "gzip", "none").
 #' @return Total count of rows written to output.
 #' @export
 stream_parquet_filter_fast <- function(input_paths, output_path, filter_col, min_val, compression = "snappy") {

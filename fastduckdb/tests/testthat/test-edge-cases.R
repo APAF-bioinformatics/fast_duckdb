@@ -62,7 +62,7 @@ test_that("Columns with entirely NA values are preserved", {
 })
 
 test_that("All compression algorithms work smoothly in R", {
-  codecs <- c("snappy", "zstd", "gzip", "none")
+  codecs <- c("snappy", "lz4", "zstd", "gzip", "none")
   df <- data.frame(x = rnorm(1000), y = seq_len(1000))
 
   # Test each codec using functional lapply

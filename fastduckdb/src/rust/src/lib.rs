@@ -6,7 +6,7 @@ use extendr_api::prelude::*;
 use extendr_ffi as ffi;
 use fast_duckdb_engine::reader::{clear_metadata_cache, inspect_parquet_schema};
 use fast_duckdb_engine::stream::stream_parquet_filter;
-use fast_duckdb_engine::writer::ParallelWriteOptions;
+use fast_duckdb_engine::writer::{parse_statistics, ParallelWriteOptions};
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
@@ -51,11 +51,12 @@ fn read_parquet_rust(path: &str, columns: Nullable<Vec<String>>, n_threads: i32,
 ///
 /// @param df An R data.frame or list of vectors.
 /// @param path Output file path.
-/// @param compression Compression algorithm ("snappy", "zstd", "gzip", "none").
+/// @param compression Compression algorithm ("snappy", "lz4", "zstd", "gzip", "none").
 /// @param n_rows Number of rows in `df`.
 /// @param local_tz Time zone recorded for POSIXct columns without a `tzone` attribute.
 /// @param row_group_size Rows per Parquet row group.
 /// @param n_threads Encoder threads (0 = all cores).
+/// @param statistics Statistics level ("chunk", "page", "none").
 /// @export
 #[extendr]
 fn write_parquet_rust(
@@ -66,11 +67,13 @@ fn write_parquet_rust(
     local_tz: &str,
     row_group_size: f64,
     n_threads: i32,
+    statistics: &str,
 ) -> Result<f64> {
     let opts = ParallelWriteOptions {
         row_group_size: row_group_size as usize,
         n_threads: resolve_threads(n_threads),
         no_dictionary: Vec::new(),
+        statistics: parse_statistics(statistics).map_err(Error::Other)?,
     };
     write::write_columns(&df, path, compression, n_rows as usize, local_tz, opts).map(|n| n as f64)
 }

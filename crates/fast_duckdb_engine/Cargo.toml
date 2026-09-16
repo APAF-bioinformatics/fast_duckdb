@@ -5,9 +5,10 @@ edition = "2021"
 
 [dependencies]
 fast_duckdb_core = { path = "../fast_duckdb_core" }
-parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd", "flate2-rust_backend"] }
+parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2-rust_backend"] }
 arrow = { version = "60", default-features = false }
 arrow-schema = "60"
 arrow-array = "60"
 arrow-buffer = "60"
 arrow-select = "60"
+rayon = "1"

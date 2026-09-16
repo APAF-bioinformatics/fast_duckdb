@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::Mutex;
 
 use arrow::compute::cast;
 use arrow_array::cast::AsArray;
@@ -12,6 +12,7 @@ use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field, TimeUnit};
 use extendr_api::prelude::*;
 use extendr_ffi as ffi;
+use fast_duckdb_engine::pool::{run_parallel, Handoff, ProducerGuard};
 use fast_duckdb_engine::reader::plan_parquet_read;
 use fast_duckdb_engine::writer::threads_for_cells;
 
@@ -221,6 +222,9 @@ fn fill_strings(kind: &Kind, arr: &ArrayRef, dst: &Robj, offset: usize, levels: 
     Ok(())
 }
 
+/// Rows starting at an offset, with (column, array) pairs for string and factor columns.
+type StringBatch = (usize, Vec<(usize, ArrayRef)>);
+
 /// Reads a Parquet file into an R data.frame. Numeric columns are filled by worker
 /// threads; dictionary strings and factors are converted on the main thread; plain
 /// string columns become lazy ALTREP vectors when `lazy_strings` is set.
@@ -289,61 +293,56 @@ pub fn read_parquet(path: &str, col_filter: Option<&[String]>, n_threads: usize,
     let next = AtomicUsize::new(0);
     let abort = AtomicBool::new(false);
     let first_error: Mutex<Option<String>> = Mutex::new(None);
-    let (tx, rx) = mpsc::sync_channel::<(usize, Vec<(usize, ArrayRef)>)>(1);
     let mut levels: Vec<Levels> = plan.fields.iter().map(|f| Levels::from_field(f)).collect();
     let mut main_error: Option<Error> = None;
     let lazy_chunks: Mutex<Vec<(usize, usize, StringArray)>> = Mutex::new(Vec::new());
 
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let tx = tx.clone();
-            let (plan, kinds, ptrs, jobs, groups, group_cols) = (&plan, &kinds, &ptrs, &jobs, &groups, &group_cols);
-            let (next, abort, first_error, lazy_chunks) = (&next, &abort, &first_error, &lazy_chunks);
-            scope.spawn(move || {
-                let run = || -> std::result::Result<(), String> {
-                    loop {
-                        let j = next.fetch_add(1, Ordering::Relaxed);
-                        if j >= jobs.len() || abort.load(Ordering::Relaxed) {
-                            return Ok(());
-                        }
-                        let (rg, g) = jobs[j];
-                        let mut offset = plan.row_group_offsets[rg];
-                        for batch in plan.open_row_group(path, rg, &groups[g])? {
-                            let batch = batch.map_err(|e| format!("Error reading record batch: {}", e))?;
-                            let mut strings = Vec::new();
-                            for &(c, pos) in &group_cols[g] {
-                                if matches!(kinds[c], Kind::LazyCharacter) {
-                                    let arr = cast(batch.column(pos), &DataType::Utf8).map_err(|e| format!("Cast error: {}", e))?;
-                                    lazy_chunks.lock().unwrap().push((c, offset, arr.as_string::<i32>().clone()));
-                                } else if is_string(&kinds[c]) {
-                                    strings.push((c, batch.column(pos).clone()));
-                                } else {
-                                    fill_numeric(&kinds[c], batch.column(pos), ptrs[c], offset, na_real)?;
-                                }
-                            }
-                            if !strings.is_empty() {
-                                tx.send((offset, strings)).map_err(|_| "Reader stopped".to_string())?;
-                            }
-                            offset += batch.num_rows();
+    // String batches go to this thread through a condvar queue (never std parking; see pool.rs).
+    let queue: Handoff<StringBatch> = Handoff::new(1, workers);
+    let task = || {
+        let _done = ProducerGuard(&queue);
+        let run = || -> std::result::Result<(), String> {
+            loop {
+                let j = next.fetch_add(1, Ordering::Relaxed);
+                if j >= jobs.len() || abort.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let (rg, g) = jobs[j];
+                let mut offset = plan.row_group_offsets[rg];
+                for batch in plan.open_row_group(path, rg, &groups[g])? {
+                    let batch = batch.map_err(|e| format!("Error reading record batch: {}", e))?;
+                    let mut strings = Vec::new();
+                    for &(c, pos) in &group_cols[g] {
+                        if matches!(kinds[c], Kind::LazyCharacter) {
+                            let arr = cast(batch.column(pos), &DataType::Utf8).map_err(|e| format!("Cast error: {}", e))?;
+                            lazy_chunks.lock().unwrap().push((c, offset, arr.as_string::<i32>().clone()));
+                        } else if is_string(&kinds[c]) {
+                            strings.push((c, batch.column(pos).clone()));
+                        } else {
+                            fill_numeric(&kinds[c], batch.column(pos), ptrs[c], offset, na_real)?;
                         }
                     }
-                };
-                if let Err(e) = run() {
-                    abort.store(true, Ordering::Relaxed);
-                    first_error.lock().unwrap().get_or_insert(e);
+                    if !strings.is_empty() {
+                        queue.send((offset, strings)).map_err(|_| "Reader stopped".to_string())?;
+                    }
+                    offset += batch.num_rows();
                 }
-            });
-        }
-        drop(tx);
-        // Main (R) thread converts strings while workers keep decoding.
-        for (offset, arrays) in rx {
-            if main_error.is_some() {
-                continue;
             }
+        };
+        if let Err(e) = run() {
+            abort.store(true, Ordering::Relaxed);
+            first_error.lock().unwrap().get_or_insert(e);
+        }
+    };
+
+    // Workers decode; this (R main) thread converts strings, which needs the R API.
+    run_parallel(workers, &task, || {
+        while let Some((offset, arrays)) = queue.recv() {
             for (c, arr) in &arrays {
                 if let Err(e) = fill_strings(&kinds[*c], arr, &vectors[*c], offset, &mut levels[*c]) {
                     abort.store(true, Ordering::Relaxed);
                     main_error = Some(e);
+                    queue.close();
                     break;
                 }
             }

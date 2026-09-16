@@ -3,6 +3,7 @@
 //! Native I/O engine for reading, writing, and streaming Parquet files
 //! compatible with DuckDB, Apache Arrow, and R.
 
+pub mod pool;
 pub mod reader;
 pub mod stream;
 pub mod writer;

@@ -213,3 +213,42 @@ test_that("Metadata cache notices rewritten files", {
   clear_parquet_cache()
   expect_identical(read_parquet_fast(tmp_file)$b, c("x", "y"))
 })
+
+test_that("LZ4 files and every statistics level are readable by DuckDB", {
+  skip_if_not_installed("duckdb")
+  skip_if_not_installed("DBI")
+  con <- DBI::dbConnect(duckdb::duckdb())
+  on.exit(DBI::dbDisconnect(con, shutdown = TRUE), add = TRUE)
+  df <- data.frame(id = 1:5000, s = paste0("k", 1:5000 %% 7), x = (1:5000) / 3)
+
+  invisible(lapply(c("chunk", "page", "none"), function(level) {
+    f <- tempfile(fileext = ".parquet")
+    on.exit(unlink(f), add = TRUE)
+    write_parquet_fast(df, f, compression = "lz4", statistics = level, row_group_size = 1000L)
+    expect_identical(read_parquet_fast(f), df)
+    res <- DBI::dbGetQuery(con, sprintf("SELECT count(*) AS n, max(x) AS mx FROM '%s' WHERE id > 4500", f))
+    expect_equal(as.integer(res$n), 500L)
+    expect_equal(res$mx, 5000 / 3)
+  }))
+  expect_error(write_parquet_fast(df, tempfile(), statistics = "bogus"), "statistics level")
+})
+
+test_that("Reads and writes work in a forked child after the thread pool has started", {
+  skip_on_os("windows")
+  skip_if_not_installed("parallel")
+  f <- tempfile(fileext = ".parquet")
+  on.exit(unlink(f), add = TRUE)
+  df <- data.frame(a = 1:300000, b = rnorm(300000))
+  write_parquet_fast(df, f)
+  expect_identical(read_parquet_fast(f), df)
+
+  child <- parallel::mcparallel({
+    g <- tempfile(fileext = ".parquet")
+    write_parquet_fast(df, g)
+    out <- identical(read_parquet_fast(g), df)
+    unlink(g)
+    out
+  })
+  res <- parallel::mccollect(child, wait = FALSE, timeout = 60)
+  expect_true(isTRUE(res[[1]]))
+})
