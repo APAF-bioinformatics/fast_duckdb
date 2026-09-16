@@ -1,0 +1,13 @@
+[package]
+name = "fast_duckdb_engine"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+fast_duckdb_core = { path = "../fast_duckdb_core" }
+parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd", "flate2-rust_backend"] }
+arrow = { version = "60", default-features = false }
+arrow-schema = "60"
+arrow-array = "60"
+arrow-buffer = "60"
+arrow-select = "60"

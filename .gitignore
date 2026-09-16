@@ -1,0 +1,28 @@
+# Rust build artifacts
+target/
+**/target/
+
+# R build artifacts & binaries
+*.o
+*.so
+*.dylib
+*.dll
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+fastduckdb/src/Makevars
+fastduckdb/src/Makevars.win
+
+# Lean 4 build artifacts
+*.olean
+*.ilean
+.lake/
+fast_duckdb_core.llbc
+
+# Temporary / test data files
+*.parquet
+
+# OS files
+.DS_Store
+Thumbs.db

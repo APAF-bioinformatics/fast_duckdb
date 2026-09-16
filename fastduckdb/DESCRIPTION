@@ -1,0 +1,21 @@
+Package: fastduckdb
+Title: Fast DuckDB and Parquet Read and Write Engine for R
+Version: 0.1.0
+Authors@R: person("APAF", "Bioinformatics", email = "bioinformatics@apaf.org.au", role = c("aut", "cre"))
+Description: High-performance DuckDB and Parquet read and write engine implemented in Rust, bypassing R garbage collection and heap fragmentation.
+License: MIT
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Suggests: 
+    testthat (>= 3.0.0),
+    knitr,
+    rmarkdown,
+    duckdb,
+    DBI
+VignetteBuilder: knitr
+Config/testthat/edition: 3
+Config/rextendr/version: 0.5.0
+SystemRequirements: Cargo (Rust's package manager), rustc >= 1.65.0, xz
+Depends: 
+    R (>= 4.2)
+Config/roxygen2/version: 8.0.0

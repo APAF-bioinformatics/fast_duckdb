@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "crates/fast_duckdb_core",
+    "crates/fast_duckdb_engine",
+    "fastduckdb/src/rust",
+]
+resolver = "2"

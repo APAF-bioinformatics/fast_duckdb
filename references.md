@@ -1,0 +1,15 @@
+# External References
+
+This document records all external URLs referenced across the project.
+
+- **[1] rds2rust Crate**: https://lib.rs/crates/rds2rust
+- **[2] RAII & Rust Memory Management**: https://www.youtube.com/watch?v=pTMvh6VzDls
+- **[3] Memory Leaks & Allocator Behavior in Rust**: https://www.reddit.com/r/rust/comments/ybu6gz/memory_leak_free_memory_not_being_reclaimed_what/
+- **[4] triple-r Documentation**: https://docs.rs/triple-r
+- **[5] DuckDB Database**: https://duckdb.org
+- **[6] Apache Arrow Parquet**: https://arrow.apache.org
+- **[7] Aeneas Verification Tool**: https://github.com/AeneasVerif/aeneas
+- **[8] Charon LLBC Compiler**: https://github.com/AeneasVerif/charon
+- **[9] extendr Project**: https://extendr.github.io
+
+<!-- APAF Bioinformatics | references.md | Approved | 2026-09-16 -->
