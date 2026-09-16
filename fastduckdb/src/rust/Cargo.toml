@@ -3,7 +3,7 @@ name = 'fastduckdb'
 publish = false
 version = '0.1.0'
 edition = '2021'
-rust-version = '1.65'
+rust-version = '1.88'
 
 [lib]
 crate-type = [ 'rlib', 'staticlib' ]
@@ -14,9 +14,10 @@ name = 'document'
 path = 'document.rs'
 
 [dependencies]
-extendr-api = '*'
+extendr-api = '0.9'
+extendr-ffi = '0.9'
 fast_duckdb_engine = { path = "../../../crates/fast_duckdb_engine" }
-
-[profile.release]
-lto = true
-codegen-units = 1
+arrow = { version = "60", default-features = false }
+arrow-array = "60"
+arrow-buffer = "60"
+arrow-schema = "60"

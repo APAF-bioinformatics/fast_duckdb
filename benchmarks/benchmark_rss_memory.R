@@ -2,112 +2,93 @@
 # ==============================================================================
 # RSS Memory Stability Benchmark: fastduckdb vs saveRDS vs DuckDB
 #
-# Validates the core thesis from information_to_digest.txt:
-# "Continuous flush/hydrate loops in R fragment the heap and blow up RSS.
-#  Rust bypasses R's memory engine with flatline RSS."
+# Each engine runs in its own fresh R process. Running engines one after another
+# in a single process biases the result: later engines start with pages the
+# allocator already holds, so their "growth" looks smaller than it is.
 #
-# <!-- APAF Bioinformatics | benchmark_rss_memory.R | Approved | 2026-09-16 -->
+# <!-- APAF Bioinformatics | benchmark_rss_memory.R | Approved | 2026-09-17 -->
 # ==============================================================================
 
-suppressPackageStartupMessages({
-  library(fastduckdb)
-  library(duckdb)
-  library(DBI)
-})
+args <- commandArgs(trailingOnly = TRUE)
 
 get_rss_mb <- function() {
   as.numeric(system(sprintf("ps -o rss= -p %d", Sys.getpid()), intern = TRUE)) / 1024
 }
 
-cat("================================================================================\n")
-cat("          RESIDENT SET SIZE (RSS) MEMORY LEAK & STABILITY BENCHMARK             \n")
-cat("================================================================================\n\n")
-
-n_rows <- 50000L
-set.seed(42)
-test_df <- data.frame(
-  id = seq_len(n_rows),
-  val1 = rnorm(n_rows),
-  val2 = runif(n_rows),
-  tag = sprintf("TAG_%05d", sample(1:5000, n_rows, replace = TRUE)),
-  flag = sample(c(TRUE, FALSE), n_rows, replace = TRUE),
-  stringsAsFactors = FALSE
-)
-
-n_iters <- 100L
-
-# ------------------------------------------------------------------------------
-# Test 1: Standard R saveRDS / readRDS
-# ------------------------------------------------------------------------------
-cat(sprintf(">>> Running 100x Loop with Standard R (saveRDS / readRDS)...\n"))
-rss_start_rds <- get_rss_mb()
-tmp_rds <- tempfile(fileext = ".rds")
-on.exit(unlink(tmp_rds), add = TRUE)
-
-invisible(lapply(seq_len(n_iters), function(i) {
-  saveRDS(test_df, tmp_rds)
-  d <- readRDS(tmp_rds)
-  NULL
-}))
-gc(verbose = FALSE)
-rss_end_rds <- get_rss_mb()
-delta_rds <- rss_end_rds - rss_start_rds
-cat(sprintf("    RDS: Start = %.1f MB | End = %.1f MB | Delta = %+.1f MB\n\n",
-            rss_start_rds, rss_end_rds, delta_rds))
-
-# ------------------------------------------------------------------------------
-# Test 2: R DuckDB DBI Loop
-# ------------------------------------------------------------------------------
-cat(sprintf(">>> Running 100x Loop with R DuckDB (dbConnect / COPY / SELECT)...\n"))
-con <- DBI::dbConnect(duckdb::duckdb())
-rss_start_duck <- get_rss_mb()
-tmp_duck <- tempfile(fileext = ".parquet")
-on.exit(unlink(tmp_duck), add = TRUE)
-
-invisible(lapply(seq_len(n_iters), function(i) {
-  duckdb::duckdb_register(con, "tmp_view", test_df)
-  DBI::dbExecute(con, sprintf("COPY tmp_view TO '%s' (FORMAT PARQUET)", tmp_duck))
-  duckdb::duckdb_unregister(con, "tmp_view")
-  d <- DBI::dbGetQuery(con, sprintf("SELECT * FROM '%s'", tmp_duck))
-  NULL
-}))
-gc(verbose = FALSE)
-rss_end_duck <- get_rss_mb()
-delta_duck <- rss_end_duck - rss_start_duck
-DBI::dbDisconnect(con, shutdown = TRUE)
-cat(sprintf("    DuckDB: Start = %.1f MB | End = %.1f MB | Delta = %+.1f MB\n\n",
-            rss_start_duck, rss_end_duck, delta_duck))
-
-# ------------------------------------------------------------------------------
-# Test 3: fastduckdb Pure Engine Loop
-# ------------------------------------------------------------------------------
-cat(sprintf(">>> Running 100x Loop with fastduckdb (Rust Engine)...\n"))
-rss_start_fast <- get_rss_mb()
-tmp_fast <- tempfile(fileext = ".parquet")
-on.exit(unlink(tmp_fast), add = TRUE)
-
-invisible(lapply(seq_len(n_iters), function(i) {
-  write_parquet_fast(test_df, tmp_fast, compression = "snappy")
-  d <- read_parquet_fast(tmp_fast)
-  NULL
-}))
-gc(verbose = FALSE)
-rss_end_fast <- get_rss_mb()
-delta_fast <- rss_end_fast - rss_start_fast
-cat(sprintf("    fastduckdb: Start = %.1f MB | End = %.1f MB | Delta = %+.1f MB\n\n",
-            rss_start_fast, rss_end_fast, delta_fast))
-
-cat("================================================================================\n")
-cat("                       RSS MEMORY GROWTH COMPARISON                             \n")
-cat("================================================================================\n")
-cat(sprintf("%-25s | %-12s | %-12s | %-12s\n", "Engine", "Start RSS", "End RSS", "Net Bloat"))
-cat(paste(rep("-", 70), collapse = ""), "\n")
-cat(sprintf("%-25s | %10.1f MB | %10.1f MB | %+10.1f MB\n", "Standard R saveRDS", rss_start_rds, rss_end_rds, delta_rds))
-cat(sprintf("%-25s | %10.1f MB | %10.1f MB | %+10.1f MB\n", "DuckDB (R DBI)", rss_start_duck, rss_end_duck, delta_duck))
-cat(sprintf("%-25s | %10.1f MB | %10.1f MB | %+10.1f MB\n", "fastduckdb (Rust)", rss_start_fast, rss_end_fast, delta_fast))
-cat(paste(rep("-", 70), collapse = ""), "\n\n")
-
-if (delta_fast <= delta_rds) {
-  cat(sprintf("✓ SUCCESS: fastduckdb memory growth is controlled (%.1f MB bloat vs %.1f MB in standard R)!\n",
-              delta_fast, delta_rds))
+make_data <- function(n_rows = 50000L) {
+  set.seed(42)
+  data.frame(
+    id = seq_len(n_rows),
+    val1 = rnorm(n_rows),
+    val2 = runif(n_rows),
+    tag = sprintf("TAG_%05d", sample(1:5000, n_rows, replace = TRUE)),
+    flag = sample(c(TRUE, FALSE), n_rows, replace = TRUE),
+    stringsAsFactors = FALSE
+  )
 }
+
+# Child mode: run one engine and print "engine,start,end,peak_during,seconds".
+run_engine <- function(engine, n_iters = 100L) {
+  suppressPackageStartupMessages({
+    library(fastduckdb)
+    library(duckdb)
+    library(DBI)
+  })
+  test_df <- make_data()
+  tmp <- tempfile(fileext = if (engine == "rds") ".rds" else ".parquet")
+  con <- DBI::dbConnect(duckdb::duckdb())
+  step <- switch(engine,
+    rds = function() {
+      saveRDS(test_df, tmp)
+      readRDS(tmp)
+    },
+    duckdb = function() {
+      duckdb::duckdb_register(con, "tmp_view", test_df)
+      DBI::dbExecute(con, sprintf("COPY tmp_view TO '%s' (FORMAT PARQUET)", tmp))
+      duckdb::duckdb_unregister(con, "tmp_view")
+      DBI::dbGetQuery(con, sprintf("SELECT * FROM '%s'", tmp))
+    },
+    fastduckdb = function() {
+      write_parquet_fast(test_df, tmp)
+      read_parquet_fast(tmp)
+    }
+  )
+  invisible(step()) # warm-up so one-time initialisation is not counted as growth
+  invisible(gc())
+  rss_start <- get_rss_mb()
+  elapsed <- system.time(
+    trace <- vapply(seq_len(n_iters), function(i) {
+      invisible(step())
+      get_rss_mb()
+    }, numeric(1))
+  )[["elapsed"]]
+  invisible(gc())
+  rss_end <- get_rss_mb()
+  DBI::dbDisconnect(con, shutdown = TRUE)
+  unlink(tmp)
+  cat(sprintf("RESULT,%s,%.1f,%.1f,%.1f,%.2f\n", engine, rss_start, rss_end, max(trace), elapsed))
+}
+
+if (length(args) == 1) {
+  run_engine(args[1])
+  quit(save = "no")
+}
+
+script <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
+engines <- c("rds", "duckdb", "fastduckdb")
+labels <- c(rds = "Standard R saveRDS", duckdb = "DuckDB (R DBI)", fastduckdb = "fastduckdb (Rust)")
+
+cat("================================================================================\n")
+cat("   RSS MEMORY GROWTH: 100 write+read cycles of 50,000 rows, one process each   \n")
+cat("================================================================================\n")
+rows <- lapply(engines, function(engine) {
+  out <- system2(file.path(R.home("bin"), "Rscript"), c(script, engine), stdout = TRUE)
+  fields <- strsplit(grep("^RESULT", out, value = TRUE), ",")[[1]]
+  as.numeric(fields[3:6])
+})
+cat(sprintf("%-22s | %10s | %10s | %10s | %10s | %8s\n", "Engine", "Start", "End", "Peak", "Growth", "Time"))
+cat(paste(rep("-", 84), collapse = ""), "\n")
+invisible(Map(function(engine, r) {
+  cat(sprintf("%-22s | %7.1f MB | %7.1f MB | %7.1f MB | %+7.1f MB | %6.2f s\n",
+              labels[[engine]], r[1], r[2], r[3], r[2] - r[1], r[4]))
+}, engines, rows))

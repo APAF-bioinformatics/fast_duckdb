@@ -43,10 +43,10 @@ fast_duckdb/
 ## Key Features
 
 - **No Reliance on Heavy R DuckDB / Arrow Packages**: Fully self-contained Rust engine compiling directly to native dynamic libraries via `extendr`.
-- **Formally Verified**: 12 Lean 4 theorems verify bit manipulation correctness, chunk bounds, schema inversion, and dictionary interning soundness.
-- **Solves R Heap Fragmentation**: RAII deterministic memory reclamation eliminates R GC mark-and-sweep churn.
-- **3.0x Lower Memory Growth**: Process RSS expands by only +32.5 MB over 100 iterations (vs +96.2 MB in DuckDB and +53.1 MB in `saveRDS`).
-- **1.5x Lower Latency**: 5.5 ms micro-batch round-trip time vs 8.1 ms in DuckDB.
+- **Formally Verified**: 21 Lean 4 theorems verify bit manipulation correctness, chunk bounds, schema inversion, ceiling soundness, and dictionary interning soundness with zero axiom leaks.
+- **Parallel, Low-Copy I/O**: Columns are encoded and row groups decoded on all cores; numeric R vectors are handed to the encoder without copying and filled in place on read.
+- **Faster than DuckDB via DBI**: 1.2–2.2x faster writes and 1.4–2.5x faster reads on 1–2M-row tables (see `fastduckdb/README.md`), with similar or lower peak memory on reads.
+- **Type Fidelity**: Round-trips factors, `Date`, `POSIXct` (with time zone) and `integer64`; reads DuckDB/Arrow narrow integers, floats, decimals, dates and timestamps.
 - **100% Loop-Free R**: Strictly compliant with functional R programming standards (`purrr` and `lapply`).
 
 ---
@@ -56,7 +56,7 @@ fast_duckdb/
 ### 1. Build and Test Core Crates
 
 ```bash
-export SDKROOT=$(xcrun --show-sdk-path)
+export SDKROOT=$(xcrun --show-sdk-path)   # if linking fails with "unknown architecture", point this at an older SDK
 cargo test --all
 ```
 

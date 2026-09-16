@@ -9,16 +9,21 @@ NULL
 #'
 #' @param path Path to the Parquet file.
 #' @param columns Character vector of column names to select (optional).
+#' @param n_threads Decoder threads (0 = all cores).
 #' @export
-read_parquet_rust <- function(path, columns) .Call(wrap__read_parquet_rust, path, columns)
+read_parquet_rust <- function(path, columns, n_threads) .Call(wrap__read_parquet_rust, path, columns, n_threads)
 
 #' Writes an R data.frame to a Parquet file.
 #'
 #' @param df An R data.frame or list of vectors.
 #' @param path Output file path.
 #' @param compression Compression algorithm ("snappy", "zstd", "gzip", "none").
+#' @param n_rows Number of rows in `df`.
+#' @param local_tz Time zone recorded for POSIXct columns without a `tzone` attribute.
+#' @param row_group_size Rows per Parquet row group.
+#' @param n_threads Encoder threads (0 = all cores).
 #' @export
-write_parquet_rust <- function(df, path, compression) .Call(wrap__write_parquet_rust, df, path, compression)
+write_parquet_rust <- function(df, path, compression, n_rows, local_tz, row_group_size, n_threads) .Call(wrap__write_parquet_rust, df, path, compression, n_rows, local_tz, row_group_size, n_threads)
 
 #' Streams multiple Parquet files, filters rows where `filter_col >= min_val`,
 #' and writes the merged result to `output_path` with deterministic RAII deallocation.

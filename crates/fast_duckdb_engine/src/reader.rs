@@ -3,9 +3,18 @@
 use std::fs::File;
 use std::path::Path;
 
-use arrow_array::{Array, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray};
-use arrow_schema::DataType;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use arrow::compute::cast;
+use arrow_array::{Array, ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray};
+use arrow_schema::{DataType, Field, FieldRef, Schema, SchemaRef};
+use parquet::arrow::arrow_reader::{
+    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder,
+};
+use parquet::arrow::ProjectionMask;
+use parquet::basic::Encoding;
+use parquet::file::metadata::ParquetMetaData;
+
+/// Rows decoded per Arrow batch; large batches keep per-batch overhead low.
+pub const DEFAULT_BATCH_SIZE: usize = 65_536;
 
 /// Strongly-typed columnar vector representation with null support.
 #[derive(Debug, Clone)]
@@ -41,156 +50,259 @@ pub struct ParquetTable {
     pub num_rows: usize,
 }
 
-/// Reads a Parquet file from disk into a strongly-typed `ParquetTable`.
-/// If `columns` is specified, only the selected columns are read (projection pushdown).
-pub fn read_parquet_file<P: AsRef<Path>>(
-    path: P,
-    columns: Option<&[String]>,
-) -> Result<ParquetTable, String> {
+/// A projected, streaming view over a Parquet file.
+/// `fields[i]` is the i-th requested column; its data sits at `batch.column(batch_indices[i])`.
+pub struct ParquetBatchStream {
+    pub fields: Vec<FieldRef>,
+    pub batch_indices: Vec<usize>,
+    pub num_rows: usize,
+    pub reader: ParquetRecordBatchReader,
+}
+
+/// Resolves requested column names into (requested root indices, sorted unique roots,
+/// position of each requested column inside a projected batch).
+fn resolve_projection(schema: &Schema, columns: Option<&[String]>) -> Result<(Vec<usize>, Vec<usize>, Vec<usize>), String> {
+    let requested: Vec<usize> = match columns {
+        None => (0..schema.fields().len()).collect(),
+        Some(cols) => {
+            let missing: Vec<&str> = cols
+                .iter()
+                .filter(|c| schema.index_of(c).is_err())
+                .map(|c| c.as_str())
+                .collect();
+            if !missing.is_empty() {
+                return Err(format!("Column(s) not found in parquet schema: {}", missing.join(", ")));
+            }
+            cols.iter().map(|c| schema.index_of(c).unwrap()).collect()
+        }
+    };
+    // A projected batch keeps file order, so map each requested column to its batch position.
+    let mut selected = requested.clone();
+    selected.sort_unstable();
+    selected.dedup();
+    let batch_indices = requested
+        .iter()
+        .map(|idx| selected.binary_search(idx).unwrap())
+        .collect();
+    Ok((requested, selected, batch_indices))
+}
+
+/// Opens a Parquet file, decoding only the requested root columns (projection pushdown).
+pub fn open_parquet_batches<P: AsRef<Path>>(path: P, columns: Option<&[String]>) -> Result<ParquetBatchStream, String> {
     let file = File::open(&path).map_err(|e| format!("Failed to open parquet file: {}", e))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
         .map_err(|e| format!("Failed to parse parquet metadata: {}", e))?;
-
     let schema = builder.schema().clone();
+    let num_rows = usize::try_from(builder.metadata().file_metadata().num_rows())
+        .map_err(|_| "Invalid row count in parquet metadata".to_string())?;
+    let (requested, selected, batch_indices) = resolve_projection(&schema, columns)?;
+    let fields = requested.iter().map(|&i| schema.fields()[i].clone()).collect();
 
-    // Determine projected indices
-    let (projected_indices, projected_names) = if let Some(cols) = columns {
-        let mut idxs = Vec::new();
-        let mut names = Vec::new();
-        for col_name in cols {
-            if let Some((idx, field)) = schema.fields().iter().enumerate().find(|(_, f)| f.name() == col_name) {
-                idxs.push(idx);
-                names.push(field.name().clone());
-            } else {
-                return Err(format!("Column '{}' not found in parquet schema", col_name));
-            }
-        }
-        (idxs, names)
-    } else {
-        let idxs: Vec<usize> = (0..schema.fields().len()).collect();
-        let names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
-        (idxs, names)
-    };
-
+    let mask = ProjectionMask::roots(builder.parquet_schema(), selected);
     let reader = builder
+        .with_projection(mask)
+        .with_batch_size(DEFAULT_BATCH_SIZE)
         .build()
         .map_err(|e| format!("Failed to build record batch reader: {}", e))?;
 
-    let mut col_accumulators: Vec<ColumnVector> = projected_indices
+    Ok(ParquetBatchStream { fields, batch_indices, num_rows, reader })
+}
+
+/// A reusable read plan for decoding row groups independently (e.g. from several threads).
+pub struct ParquetReadPlan {
+    pub metadata: ArrowReaderMetadata,
+    /// Requested columns in requested order, with dictionary read hints applied.
+    pub fields: Vec<FieldRef>,
+    /// True where a plain string column is decoded as a dictionary purely for speed.
+    pub dictionary_hinted: Vec<bool>,
+    pub batch_indices: Vec<usize>,
+    /// Root column index in the file for each requested column.
+    pub requested_roots: Vec<usize>,
+    /// Row offset of each row group; the last entry is the total row count.
+    pub row_group_offsets: Vec<usize>,
+    /// Sorted, de-duplicated root columns to decode.
+    pub selected_roots: Vec<usize>,
+}
+
+impl ParquetReadPlan {
+    pub fn num_rows(&self) -> usize {
+        *self.row_group_offsets.last().unwrap_or(&0)
+    }
+
+    pub fn num_row_groups(&self) -> usize {
+        self.row_group_offsets.len().saturating_sub(1)
+    }
+
+    /// Opens a reader over one row group, decoding only `roots` (sorted root column indices).
+    /// Batch columns appear in the order of `roots`.
+    pub fn open_row_group<P: AsRef<Path>>(&self, path: P, row_group: usize, roots: &[usize]) -> Result<ParquetRecordBatchReader, String> {
+        let file = File::open(&path).map_err(|e| format!("Failed to open parquet file: {}", e))?;
+        let builder = ParquetRecordBatchReaderBuilder::new_with_metadata(file, self.metadata.clone());
+        let mask = ProjectionMask::roots(builder.parquet_schema(), roots.iter().copied());
+        let rows = self.row_group_offsets[row_group + 1] - self.row_group_offsets[row_group];
+        builder
+            .with_projection(mask)
+            .with_row_groups(vec![row_group])
+            .with_batch_size(rows.clamp(1, 1 << 20))
+            .build()
+            .map_err(|e| format!("Failed to build record batch reader: {}", e))
+    }
+}
+
+/// True when every row group stores the root column `root` only as dictionary-encoded data pages.
+fn is_dictionary_encoded(meta: &ParquetMetaData, root: usize) -> bool {
+    let schema = meta.file_metadata().schema_descr();
+    let leaves: Vec<usize> = (0..schema.num_columns())
+        .filter(|&i| schema.get_column_root_idx(i) == root)
+        .collect();
+    let [leaf] = leaves[..] else { return false };
+    meta.num_row_groups() > 0
+        && meta.row_groups().iter().all(|rg| {
+            let col = rg.column(leaf);
+            col.dictionary_page_offset().is_some()
+                && match col.page_encoding_stats() {
+                    Some(stats) => stats.iter().all(|s| {
+                        !matches!(s.page_type, parquet::basic::PageType::DATA_PAGE | parquet::basic::PageType::DATA_PAGE_V2)
+                            || matches!(s.encoding, Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY)
+                    }),
+                    None => true,
+                }
+        })
+}
+
+/// Builds a read plan: resolves the projection and asks the decoder to keep
+/// dictionary-encoded string columns as dictionaries so each distinct value is converted once.
+pub fn plan_parquet_read<P: AsRef<Path>>(path: P, columns: Option<&[String]>) -> Result<ParquetReadPlan, String> {
+    let file = File::open(&path).map_err(|e| format!("Failed to open parquet file: {}", e))?;
+    let base = ArrowReaderMetadata::load(&file, ArrowReaderOptions::new())
+        .map_err(|e| format!("Failed to parse parquet metadata: {}", e))?;
+    let schema = base.schema().clone();
+    let (requested, selected, batch_indices) = resolve_projection(&schema, columns)?;
+
+    let hinted_fields: Vec<FieldRef> = schema
+        .fields()
         .iter()
-        .map(|&idx| {
-            let field = &schema.fields()[idx];
-            match field.data_type() {
-                DataType::Boolean => ColumnVector::Boolean(Vec::new()),
-                DataType::Int8 | DataType::Int16 | DataType::Int32 => ColumnVector::Int32(Vec::new()),
-                DataType::Int64 => ColumnVector::Int64(Vec::new()),
-                DataType::Float32 | DataType::Float64 => ColumnVector::Float64(Vec::new()),
-                _ => ColumnVector::Utf8(Vec::new()),
+        .enumerate()
+        .map(|(i, f)| match f.data_type() {
+            DataType::Utf8 | DataType::LargeUtf8 if is_dictionary_encoded(base.metadata(), i) => {
+                let dict = DataType::Dictionary(Box::new(DataType::Int32), Box::new(f.data_type().clone()));
+                std::sync::Arc::new(Field::new(f.name(), dict, f.is_nullable()).with_metadata(f.metadata().clone()))
             }
+            _ => f.clone(),
+        })
+        .collect();
+    let dictionary_hinted = requested
+        .iter()
+        .map(|&i| hinted_fields[i].data_type() != schema.field(i).data_type())
+        .collect();
+    let hinted_schema: SchemaRef = std::sync::Arc::new(Schema::new_with_metadata(hinted_fields.clone(), schema.metadata().clone()));
+    let metadata = ArrowReaderMetadata::try_new(
+        base.metadata().clone(),
+        ArrowReaderOptions::new().with_schema(hinted_schema),
+    )
+    .map_err(|e| format!("Failed to apply read schema: {}", e))?;
+
+    let mut row_group_offsets = vec![0usize];
+    for rg in base.metadata().row_groups() {
+        let rows = usize::try_from(rg.num_rows()).map_err(|_| "Invalid row group size".to_string())?;
+        row_group_offsets.push(row_group_offsets.last().unwrap() + rows);
+    }
+
+    Ok(ParquetReadPlan {
+        metadata,
+        fields: requested.iter().map(|&i| hinted_fields[i].clone()).collect(),
+        dictionary_hinted,
+        batch_indices,
+        requested_roots: requested,
+        row_group_offsets,
+        selected_roots: selected,
+    })
+}
+
+/// Target type used by the plain-Rust `ParquetTable` API, or an error for unsupported types.
+fn table_target_type(name: &str, dtype: &DataType) -> Result<DataType, String> {
+    Ok(match dtype {
+        DataType::Boolean | DataType::Null => DataType::Boolean,
+        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::UInt8 | DataType::UInt16 | DataType::Date32 => {
+            DataType::Int32
+        }
+        DataType::Int64 | DataType::UInt32 | DataType::UInt64 | DataType::Date64 | DataType::Timestamp(_, _) => {
+            DataType::Int64
+        }
+        DataType::Float16 | DataType::Float32 | DataType::Float64 | DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => {
+            DataType::Float64
+        }
+        DataType::Utf8 | DataType::LargeUtf8 => DataType::Utf8,
+        DataType::Dictionary(_, v) if matches!(v.as_ref(), DataType::Utf8 | DataType::LargeUtf8) => DataType::Utf8,
+        other => return Err(format!("Column '{}' has unsupported type {:?}", name, other)),
+    })
+}
+
+fn push_options<T, A, F>(vec: &mut Vec<Option<T>>, arr: &A, get: F)
+where
+    A: Array,
+    F: Fn(usize) -> T,
+{
+    vec.extend((0..arr.len()).map(|i| if arr.is_null(i) { None } else { Some(get(i)) }));
+}
+
+/// Reads a Parquet file from disk into a strongly-typed `ParquetTable`.
+/// Narrow integers, dates and timestamps are widened to `Int32`/`Int64` (days / native unit),
+/// decimals and floats to `Float64`, and dictionary strings to `Utf8`.
+pub fn read_parquet_file<P: AsRef<Path>>(path: P, columns: Option<&[String]>) -> Result<ParquetTable, String> {
+    let stream = open_parquet_batches(path, columns)?;
+    let targets = stream
+        .fields
+        .iter()
+        .map(|f| table_target_type(f.name(), f.data_type()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let n = stream.num_rows;
+    let mut cols: Vec<ColumnVector> = targets
+        .iter()
+        .map(|t| match t {
+            DataType::Boolean => ColumnVector::Boolean(Vec::with_capacity(n)),
+            DataType::Int32 => ColumnVector::Int32(Vec::with_capacity(n)),
+            DataType::Int64 => ColumnVector::Int64(Vec::with_capacity(n)),
+            DataType::Float64 => ColumnVector::Float64(Vec::with_capacity(n)),
+            _ => ColumnVector::Utf8(Vec::with_capacity(n)),
         })
         .collect();
 
     let mut total_rows = 0usize;
-
-    for batch_result in reader {
-        let batch = batch_result.map_err(|e| format!("Error reading record batch: {}", e))?;
-        let batch_rows = batch.num_rows();
-        total_rows += batch_rows;
-
-        for (out_idx, &src_col_idx) in projected_indices.iter().enumerate() {
-            let col_array = batch.column(src_col_idx);
-            match &mut col_accumulators[out_idx] {
-                ColumnVector::Boolean(vec) => {
-                    vec.reserve(batch_rows);
-                    if let Some(arr) = col_array.as_any().downcast_ref::<BooleanArray>() {
-                        if arr.null_count() == 0 {
-                            vec.extend((0..batch_rows).map(|i| Some(arr.value(i))));
-                        } else {
-                            for i in 0..batch_rows {
-                                vec.push(if arr.is_null(i) { None } else { Some(arr.value(i)) });
-                            }
-                        }
-                    } else {
-                        vec.resize(vec.len() + batch_rows, None);
-                    }
+    for batch in stream.reader {
+        let batch = batch.map_err(|e| format!("Error reading record batch: {}", e))?;
+        total_rows += batch.num_rows();
+        for ((col, target), &bi) in cols.iter_mut().zip(&targets).zip(&stream.batch_indices) {
+            let arr: ArrayRef = cast(batch.column(bi), target).map_err(|e| format!("Cast error: {}", e))?;
+            let any = arr.as_any();
+            match col {
+                ColumnVector::Boolean(v) => {
+                    let a = any.downcast_ref::<BooleanArray>().unwrap();
+                    push_options(v, a, |i| a.value(i));
                 }
-                ColumnVector::Int32(vec) => {
-                    vec.reserve(batch_rows);
-                    if let Some(arr) = col_array.as_any().downcast_ref::<Int32Array>() {
-                        if arr.null_count() == 0 {
-                            vec.extend(arr.values().iter().map(|&v| Some(v)));
-                        } else {
-                            for i in 0..batch_rows {
-                                vec.push(if arr.is_null(i) { None } else { Some(arr.value(i)) });
-                            }
-                        }
-                    } else if let Some(arr) = col_array.as_any().downcast_ref::<Int64Array>() {
-                        for i in 0..batch_rows {
-                            vec.push(if arr.is_null(i) { None } else { Some(arr.value(i) as i32) });
-                        }
-                    } else {
-                        vec.resize(vec.len() + batch_rows, None);
-                    }
+                ColumnVector::Int32(v) => {
+                    let a = any.downcast_ref::<Int32Array>().unwrap();
+                    push_options(v, a, |i| a.value(i));
                 }
-                ColumnVector::Int64(vec) => {
-                    vec.reserve(batch_rows);
-                    if let Some(arr) = col_array.as_any().downcast_ref::<Int64Array>() {
-                        if arr.null_count() == 0 {
-                            vec.extend(arr.values().iter().map(|&v| Some(v)));
-                        } else {
-                            for i in 0..batch_rows {
-                                vec.push(if arr.is_null(i) { None } else { Some(arr.value(i)) });
-                            }
-                        }
-                    } else if let Some(arr) = col_array.as_any().downcast_ref::<Int32Array>() {
-                        for i in 0..batch_rows {
-                            vec.push(if arr.is_null(i) { None } else { Some(arr.value(i) as i64) });
-                        }
-                    } else {
-                        vec.resize(vec.len() + batch_rows, None);
-                    }
+                ColumnVector::Int64(v) => {
+                    let a = any.downcast_ref::<Int64Array>().unwrap();
+                    push_options(v, a, |i| a.value(i));
                 }
-                ColumnVector::Float64(vec) => {
-                    vec.reserve(batch_rows);
-                    if let Some(arr) = col_array.as_any().downcast_ref::<Float64Array>() {
-                        if arr.null_count() == 0 {
-                            vec.extend(arr.values().iter().map(|&v| Some(v)));
-                        } else {
-                            for i in 0..batch_rows {
-                                vec.push(if arr.is_null(i) { None } else { Some(arr.value(i)) });
-                            }
-                        }
-                    } else if let Some(arr) = col_array.as_any().downcast_ref::<Int32Array>() {
-                        for i in 0..batch_rows {
-                            vec.push(if arr.is_null(i) { None } else { Some(arr.value(i) as f64) });
-                        }
-                    } else {
-                        vec.resize(vec.len() + batch_rows, None);
-                    }
+                ColumnVector::Float64(v) => {
+                    let a = any.downcast_ref::<Float64Array>().unwrap();
+                    push_options(v, a, |i| a.value(i));
                 }
-                ColumnVector::Utf8(vec) => {
-                    vec.reserve(batch_rows);
-                    if let Some(arr) = col_array.as_any().downcast_ref::<StringArray>() {
-                        for i in 0..batch_rows {
-                            vec.push(if arr.is_null(i) {
-                                None
-                            } else {
-                                Some(arr.value(i).to_string())
-                            });
-                        }
-                    } else {
-                        for _i in 0..batch_rows {
-                            vec.push(Some(format!("{:?}", col_array)));
-                        }
-                    }
+                ColumnVector::Utf8(v) => {
+                    let a = any.downcast_ref::<StringArray>().unwrap();
+                    push_options(v, a, |i| a.value(i).to_string());
                 }
             }
         }
     }
 
     Ok(ParquetTable {
-        column_names: projected_names,
-        columns: col_accumulators,
+        column_names: stream.fields.iter().map(|f| f.name().clone()).collect(),
+        columns: cols,
         num_rows: total_rows,
     })
 }

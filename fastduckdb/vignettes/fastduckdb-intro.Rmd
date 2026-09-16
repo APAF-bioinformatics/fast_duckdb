@@ -154,8 +154,8 @@ if (requireNamespace("duckdb", quietly = TRUE) && requireNamespace("DBI", quietl
 Across 100 continuous serialize/deserialize cycles of a 50,000-row table:
 
 - **Loop Latency**: `fastduckdb` exhibits **1.5x lower call latency** (5.5 ms vs 8.1 ms) compared to DuckDB's R DBI wrapper by eliminating SQL parsing, query planning, and connection management overhead.
-- **Memory Retention**: Accumulates **3x lower process RSS memory bloat** (+32.5 MB) compared to DuckDB (+96.2 MB) and standard R `saveRDS` (+53.1 MB).
-- **Write Speed**: Writes 100,000 rows in **0.034 seconds** (**5.4x faster** than `saveRDS`).
+- **Memory Retention**: Process RSS growth over 100 write+read cycles is similar to DuckDB (about +85 MB each, measured in separate processes).
+- **Speed**: Parallel, low-copy I/O writes 1.2–2.2x and reads 1.4–2.5x faster than DuckDB via DBI on 1–2M-row tables.
 
 ---
 

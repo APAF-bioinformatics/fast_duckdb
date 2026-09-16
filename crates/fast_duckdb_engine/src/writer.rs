@@ -1,57 +1,238 @@
 //! High-performance Parquet file writer.
 
-use std::fs::File;
-use std::path::Path;
-use std::sync::Arc;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use arrow_array::{ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, RecordBatch, StringArray};
-use arrow_schema::{DataType, Field, Schema};
-use parquet::arrow::ArrowWriter;
+use arrow_array::{ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, RecordBatch, RecordBatchOptions, StringArray};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use parquet::arrow::arrow_writer::{compute_leaves, ArrowColumnChunk, ArrowRowGroupWriterFactory};
+use parquet::arrow::{add_encoded_arrow_schema_to_metadata, ArrowSchemaConverter, ArrowWriter};
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
+use parquet::file::writer::SerializedFileWriter;
+use parquet::schema::types::ColumnPath;
 
 use crate::reader::{ColumnVector, ParquetTable};
 
 /// Parses compression string name into Parquet `Compression`.
-pub fn parse_compression(comp: &str) -> Compression {
+/// Unknown codec names are rejected rather than silently replaced.
+pub fn parse_compression(comp: &str) -> Result<Compression, String> {
     match comp.to_lowercase().as_str() {
-        "zstd" => Compression::ZSTD(Default::default()),
-        "gzip" => Compression::GZIP(Default::default()),
-        "uncompressed" | "none" => Compression::UNCOMPRESSED,
-        _ => Compression::SNAPPY,
+        "snappy" => Ok(Compression::SNAPPY),
+        "zstd" => Ok(Compression::ZSTD(Default::default())),
+        "gzip" => Ok(Compression::GZIP(Default::default())),
+        "uncompressed" | "none" => Ok(Compression::UNCOMPRESSED),
+        other => Err(format!(
+            "Unsupported compression '{}': use one of snappy, zstd, gzip, none",
+            other
+        )),
     }
 }
 
-/// Converts an owned `ColumnVector` into an Arrow `ArrayRef` and its corresponding `Field`
-/// with zero cloning.
-pub fn column_to_arrow_array_owned(name: &str, col: ColumnVector) -> (Field, ArrayRef) {
-    match col {
-        ColumnVector::Boolean(vec) => {
-            let field = Field::new(name, DataType::Boolean, true);
-            let arr = BooleanArray::from(vec);
-            (field, Arc::new(arr))
-        }
-        ColumnVector::Int32(vec) => {
-            let field = Field::new(name, DataType::Int32, true);
-            let arr = Int32Array::from(vec);
-            (field, Arc::new(arr))
-        }
-        ColumnVector::Int64(vec) => {
-            let field = Field::new(name, DataType::Int64, true);
-            let arr = Int64Array::from(vec);
-            (field, Arc::new(arr))
-        }
-        ColumnVector::Float64(vec) => {
-            let field = Field::new(name, DataType::Float64, true);
-            let arr = Float64Array::from(vec);
-            (field, Arc::new(arr))
-        }
-        ColumnVector::Utf8(vec) => {
-            let field = Field::new(name, DataType::Utf8, true);
-            let arr = StringArray::from(vec);
-            (field, Arc::new(arr))
+/// Builds writer properties for the given codec name.
+pub fn writer_properties(compression: &str) -> Result<WriterProperties, String> {
+    Ok(WriterProperties::builder()
+        .set_compression(parse_compression(compression)?)
+        .build())
+}
+
+/// Temporary sibling path used so a failed write never leaves a truncated file at `path`.
+fn temp_sibling(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(format!(".tmp-{}", std::process::id()));
+    path.with_file_name(name)
+}
+
+/// Opens an `ArrowWriter` on a temporary file, runs `write`, then atomically renames
+/// the result to `path`. On any error the temporary file is removed.
+pub fn write_parquet_atomic<P, F>(path: P, schema: SchemaRef, compression: &str, write: F) -> Result<usize, String>
+where
+    P: AsRef<Path>,
+    F: FnOnce(&mut ArrowWriter<File>) -> Result<usize, String>,
+{
+    let path = path.as_ref();
+    let props = writer_properties(compression)?;
+    let tmp = temp_sibling(path);
+    let result = (|| {
+        let file = File::create(&tmp).map_err(|e| format!("Failed to create file: {}", e))?;
+        let mut writer = ArrowWriter::try_new(file, schema, Some(props))
+            .map_err(|e| format!("Failed to create ArrowWriter: {}", e))?;
+        let rows = write(&mut writer)?;
+        writer
+            .close()
+            .map_err(|e| format!("Failed to close ArrowWriter: {}", e))?;
+        fs::rename(&tmp, path).map_err(|e| format!("Failed to move output into place: {}", e))?;
+        Ok(rows)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Builds a `RecordBatch`, allowing zero columns with an explicit row count.
+pub fn build_record_batch(fields: Vec<Field>, arrays: Vec<ArrayRef>, num_rows: usize) -> Result<RecordBatch, String> {
+    if let Some((f, a)) = fields.iter().zip(&arrays).find(|(_, a)| a.len() != num_rows) {
+        return Err(format!(
+            "Column '{}' has {} rows but the table has {} rows",
+            f.name(),
+            a.len(),
+            num_rows
+        ));
+    }
+    let schema = Arc::new(Schema::new(fields));
+    let options = RecordBatchOptions::new().with_row_count(Some(num_rows));
+    RecordBatch::try_new_with_options(schema, arrays, &options)
+        .map_err(|e| format!("Failed to create RecordBatch: {}", e))
+}
+
+/// Writes a single `RecordBatch` to a Parquet file.
+pub fn write_record_batch<P: AsRef<Path>>(batch: &RecordBatch, path: P, compression: &str) -> Result<usize, String> {
+    write_parquet_atomic(path, batch.schema(), compression, |writer| {
+        writer
+            .write(batch)
+            .map_err(|e| format!("Failed to write batch: {}", e))?;
+        Ok(batch.num_rows())
+    })
+}
+
+/// Row group size used by the parallel writer (small enough for parallel reads).
+pub const DEFAULT_ROW_GROUP_SIZE: usize = 262_144;
+
+/// Tuning knobs for [`write_arrays_parallel`].
+#[derive(Debug, Clone, Copy)]
+pub struct ParallelWriteOptions {
+    pub row_group_size: usize,
+    pub n_threads: usize,
+}
+
+impl Default for ParallelWriteOptions {
+    fn default() -> Self {
+        Self {
+            row_group_size: DEFAULT_ROW_GROUP_SIZE,
+            n_threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
         }
     }
+}
+
+/// Dictionary encoding rarely pays off for continuous values, so skip the attempt.
+fn skip_dictionary(dtype: &DataType) -> bool {
+    matches!(dtype, DataType::Float16 | DataType::Float32 | DataType::Float64 | DataType::Timestamp(_, _))
+}
+
+/// Writes whole columns to Parquet, splitting them into row groups and encoding
+/// (row group, column) pairs on a pool of `n_threads` scoped threads.
+pub fn write_arrays_parallel<P: AsRef<Path>>(
+    path: P,
+    batch: &RecordBatch,
+    compression: &str,
+    opts: ParallelWriteOptions,
+) -> Result<usize, String> {
+    let schema = batch.schema();
+    let num_rows = batch.num_rows();
+    let columns = batch.columns();
+    let n_cols = columns.len();
+
+    let mut builder = WriterProperties::builder().set_compression(parse_compression(compression)?);
+    for f in schema.fields().iter().filter(|f| skip_dictionary(f.data_type())) {
+        builder = builder.set_column_dictionary_enabled(ColumnPath::from(f.name().as_str()), false);
+    }
+    let mut props = builder.build();
+    add_encoded_arrow_schema_to_metadata(&schema, &mut props);
+    let props = Arc::new(props);
+    let parquet_schema = ArrowSchemaConverter::new()
+        .with_coerce_types(props.coerce_types())
+        .convert(&schema)
+        .map_err(|e| format!("Failed to convert schema: {}", e))?;
+
+    let rg_size = opts.row_group_size.max(1);
+    let n_rg = num_rows.div_ceil(rg_size);
+    let n_threads = opts.n_threads.max(1);
+    let path = path.as_ref();
+    let tmp = temp_sibling(path);
+
+    let result = (|| {
+        let file = File::create(&tmp).map_err(|e| format!("Failed to create file: {}", e))?;
+        let mut writer = SerializedFileWriter::new(file, parquet_schema.root_schema_ptr(), props.clone())
+            .map_err(|e| format!("Failed to create parquet writer: {}", e))?;
+        let factory = ArrowRowGroupWriterFactory::new(&writer, schema.clone());
+
+        // Encode just enough row groups at once to keep every thread busy, bounding buffered output.
+        let window_len = n_threads.div_ceil(n_cols.max(1));
+        for window_start in (0..n_rg).step_by(window_len) {
+            let window: Vec<usize> = (window_start..(window_start + window_len).min(n_rg)).collect();
+            let mut jobs = Vec::with_capacity(window.len() * n_cols);
+            for &rg in &window {
+                let writers = factory
+                    .create_column_writers(rg)
+                    .map_err(|e| format!("Failed to create column writers: {}", e))?;
+                if writers.len() != n_cols {
+                    return Err("Nested columns are not supported by the parallel writer".to_string());
+                }
+                jobs.extend(writers.into_iter().enumerate().map(|(c, w)| Mutex::new(Some((rg, c, w)))));
+            }
+            let results: Vec<Mutex<Option<Result<ArrowColumnChunk, String>>>> =
+                (0..jobs.len()).map(|_| Mutex::new(None)).collect();
+            let next = AtomicUsize::new(0);
+
+            std::thread::scope(|scope| {
+                for _ in 0..n_threads.min(jobs.len()) {
+                    scope.spawn(|| loop {
+                        let j = next.fetch_add(1, Ordering::Relaxed);
+                        if j >= jobs.len() {
+                            break;
+                        }
+                        let (rg, c, mut w) = jobs[j].lock().unwrap().take().unwrap();
+                        let start = rg * rg_size;
+                        let len = rg_size.min(num_rows - start);
+                        let slice = columns[c].slice(start, len);
+                        let encoded = compute_leaves(schema.field(c), &slice)
+                            .and_then(|leaves| leaves.iter().try_for_each(|leaf| w.write(leaf)))
+                            .and_then(|_| w.close())
+                            .map_err(|e| format!("Failed to encode column '{}': {}", schema.field(c).name(), e));
+                        *results[j].lock().unwrap() = Some(encoded);
+                    });
+                }
+            });
+
+            let mut chunks = results.into_iter().map(|m| m.into_inner().unwrap().unwrap());
+            for _ in &window {
+                let mut rg_writer = writer
+                    .next_row_group()
+                    .map_err(|e| format!("Failed to start row group: {}", e))?;
+                for _ in 0..n_cols {
+                    chunks
+                        .next()
+                        .unwrap()?
+                        .append_to_row_group(&mut rg_writer)
+                        .map_err(|e| format!("Failed to append column chunk: {}", e))?;
+                }
+                rg_writer.close().map_err(|e| format!("Failed to close row group: {}", e))?;
+            }
+        }
+
+        writer.close().map_err(|e| format!("Failed to finalize parquet file: {}", e))?;
+        fs::rename(&tmp, path).map_err(|e| format!("Failed to move output into place: {}", e))?;
+        Ok(num_rows)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Converts an owned `ColumnVector` into an Arrow `ArrayRef` and its corresponding `Field`.
+pub fn column_to_arrow_array_owned(name: &str, col: ColumnVector) -> (Field, ArrayRef) {
+    let (dtype, arr): (DataType, ArrayRef) = match col {
+        ColumnVector::Boolean(vec) => (DataType::Boolean, Arc::new(BooleanArray::from(vec))),
+        ColumnVector::Int32(vec) => (DataType::Int32, Arc::new(Int32Array::from(vec))),
+        ColumnVector::Int64(vec) => (DataType::Int64, Arc::new(Int64Array::from(vec))),
+        ColumnVector::Float64(vec) => (DataType::Float64, Arc::new(Float64Array::from(vec))),
+        ColumnVector::Utf8(vec) => (DataType::Utf8, Arc::new(StringArray::from(vec))),
+    };
+    (Field::new(name, dtype, true), arr)
 }
 
 /// Converts a borrowed `ColumnVector` into an Arrow `ArrayRef`.
@@ -59,53 +240,23 @@ pub fn column_to_arrow_array(name: &str, col: &ColumnVector) -> (Field, ArrayRef
     column_to_arrow_array_owned(name, col.clone())
 }
 
-/// Writes an owned `ParquetTable` to a Parquet file on disk with zero memory clones.
-pub fn write_parquet_table<P: AsRef<Path>>(
-    table: ParquetTable,
-    path: P,
-    compression: &str,
-) -> Result<usize, String> {
+/// Writes an owned `ParquetTable` to a Parquet file on disk.
+pub fn write_parquet_table<P: AsRef<Path>>(table: ParquetTable, path: P, compression: &str) -> Result<usize, String> {
     if table.column_names.len() != table.columns.len() {
         return Err("Column names length does not match columns length".into());
     }
-
     let num_rows = table.num_rows;
-    let mut fields = Vec::with_capacity(table.columns.len());
-    let mut arrays = Vec::with_capacity(table.columns.len());
-
-    for (name, col) in table.column_names.into_iter().zip(table.columns.into_iter()) {
-        let (field, arr) = column_to_arrow_array_owned(&name, col);
-        fields.push(field);
-        arrays.push(arr);
-    }
-
-    let schema = Arc::new(Schema::new(fields));
-    let batch = RecordBatch::try_new(schema.clone(), arrays)
-        .map_err(|e| format!("Failed to create RecordBatch: {}", e))?;
-
-    let file = File::create(&path).map_err(|e| format!("Failed to create file: {}", e))?;
-    let comp = parse_compression(compression);
-    let props = WriterProperties::builder().set_compression(comp).build();
-
-    let mut writer = ArrowWriter::try_new(file, schema, Some(props))
-        .map_err(|e| format!("Failed to create ArrowWriter: {}", e))?;
-
-    writer
-        .write(&batch)
-        .map_err(|e| format!("Failed to write batch: {}", e))?;
-
-    writer
-        .close()
-        .map_err(|e| format!("Failed to close ArrowWriter: {}", e))?;
-
-    Ok(num_rows)
+    let (fields, arrays): (Vec<Field>, Vec<ArrayRef>) = table
+        .column_names
+        .into_iter()
+        .zip(table.columns)
+        .map(|(name, col)| column_to_arrow_array_owned(&name, col))
+        .unzip();
+    let batch = build_record_batch(fields, arrays, num_rows)?;
+    write_record_batch(&batch, path, compression)
 }
 
 /// Writes a borrowed `ParquetTable` to disk.
-pub fn write_parquet_file<P: AsRef<Path>>(
-    table: &ParquetTable,
-    path: P,
-    compression: &str,
-) -> Result<usize, String> {
+pub fn write_parquet_file<P: AsRef<Path>>(table: &ParquetTable, path: P, compression: &str) -> Result<usize, String> {
     write_parquet_table(table.clone(), path, compression)
 }

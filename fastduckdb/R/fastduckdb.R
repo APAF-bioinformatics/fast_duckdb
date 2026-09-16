@@ -1,47 +1,91 @@
 #' Read Parquet File Directly into an R Data Frame
 #'
-#' Bypasses R garbage collection and ephemeral SEXP allocations by reading
-#' columns in Rust and transferring directly into an R data.frame.
+#' Decodes row groups in parallel in Rust and writes numeric data straight
+#' into preallocated R vectors. Only the requested columns are decoded.
+#'
+#' Type mapping: booleans to logical; 8/16/32-bit integers to integer;
+#' 64-bit integers, unsigned 32/64-bit integers, floats and decimals to double
+#' (values beyond 2^53 lose precision); dates to `Date`; timestamps to
+#' `POSIXct`; strings to character; dictionary-typed columns stored with an
+#' Arrow schema (e.g. written from R factors) to factor. Other types (lists,
+#' structs, binary, time-of-day) raise an error.
 #'
 #' @param path Path to the Parquet file.
 #' @param columns Optional character vector of column names to project.
+#' @param n_threads Number of decoder threads; `0` uses all cores.
 #' @return A standard R data.frame.
 #' @export
-read_parquet_fast <- function(path, columns = NULL) {
+read_parquet_fast <- function(path, columns = NULL, n_threads = 0L) {
   if (!file.exists(path)) {
     stop("File does not exist: ", path)
   }
   if (!is.null(columns)) {
     columns <- as.character(columns)
   }
-  read_parquet_rust(path = path, columns = columns)
+  read_parquet_rust(path = path, columns = columns, n_threads = as.integer(n_threads))
+}
+
+# Prepare a column for the Rust writer: UTF-8 strings and levels, POSIXlt as POSIXct.
+prepare_column <- function(x) {
+  if (inherits(x, "POSIXlt")) {
+    x <- as.POSIXct(x)
+  }
+  if (is.factor(x)) {
+    levels(x) <- enc2utf8(levels(x))
+  } else if (is.character(x)) {
+    x <- enc2utf8(x)
+  }
+  x
 }
 
 #' Write an R Data Frame to Parquet
 #'
-#' Rapidly writes an R data.frame to disk as a Parquet file using columnar
-#' memory layout with zero heap fragmentation.
+#' Numeric and integer columns are handed to the encoder without copying, and
+#' columns are compressed in parallel. The file is written to a temporary path
+#' and renamed into place, so a failed write never leaves a partial file.
 #'
-#' @param df An R data.frame or list of vectors.
+#' Supported columns: double, integer, logical, character, factor (stored as
+#' a dictionary), `Date`, `POSIXct`/`POSIXlt` (microsecond timestamps with
+#' their time zone) and `bit64::integer64`.
+#'
+#' @param df An R data.frame or named list of equal-length vectors.
 #' @param path Destination path for the Parquet file.
 #' @param compression Compression codec: "snappy" (default), "zstd", "gzip", or "none".
+#' @param row_group_size Rows per Parquet row group.
+#' @param n_threads Number of encoder threads; `0` uses all cores.
 #' @return The number of rows written.
 #' @export
-write_parquet_fast <- function(df, path, compression = "snappy") {
+write_parquet_fast <- function(df, path, compression = "snappy",
+                               row_group_size = 262144L, n_threads = 0L) {
   if (!is.data.frame(df) && !is.list(df)) {
     stop("Input must be a data.frame or named list of vectors.")
   }
-  write_parquet_rust(df = as.list(df), path = path, compression = compression)
+  cols <- lapply(as.list(df), prepare_column)
+  n_rows <- if (is.data.frame(df)) nrow(df) else if (length(cols) > 0) length(cols[[1]]) else 0
+  local_tz <- Sys.timezone()
+  if (is.na(local_tz) || !nzchar(local_tz)) {
+    local_tz <- "UTC"
+  }
+  write_parquet_rust(
+    df = cols,
+    path = path,
+    compression = compression,
+    n_rows = as.numeric(n_rows),
+    local_tz = local_tz,
+    row_group_size = as.numeric(row_group_size),
+    n_threads = as.integer(n_threads)
+  )
 }
 
 #' Stream, Filter, and Merge Multiple Parquet Files in Rust
 #'
 #' Streams multiple Parquet files completely in Rust without materializing
-#' intermediate tables on the R heap. Memory for each batch/file is reclaimed
-#' immediately via RAII, ensuring flatline memory footprint throughout iteration.
+#' intermediate tables on the R heap. Columns are matched by name, so files may
+#' store them in different orders, but every file must have the same columns
+#' and types. Rows whose filter value is missing or NaN are dropped.
 #'
 #' @param input_paths Character vector of paths to input Parquet files.
-#' @param output_path Output Parquet file path.
+#' @param output_path Output Parquet file path; must not be one of the inputs.
 #' @param filter_col Name of the numeric column to filter on.
 #' @param min_val Minimum numeric threshold value (inclusive).
 #' @param compression Compression codec (default "snappy").
@@ -49,9 +93,18 @@ write_parquet_fast <- function(df, path, compression = "snappy") {
 #' @export
 stream_parquet_filter_fast <- function(input_paths, output_path, filter_col, min_val, compression = "snappy") {
   valid_paths <- as.character(input_paths)
+  if (length(valid_paths) == 0) {
+    stop("At least one input file is required.")
+  }
   missing_files <- Filter(Negate(file.exists), valid_paths)
   if (length(missing_files) > 0) {
     stop("Input file(s) not found: ", paste(missing_files, collapse = ", "))
+  }
+  if (length(filter_col) != 1 || is.na(filter_col)) {
+    stop("`filter_col` must be a single column name.")
+  }
+  if (length(min_val) != 1 || is.na(as.numeric(min_val))) {
+    stop("`min_val` must be a single non-missing number.")
   }
   stream_parquet_filter_rust(
     input_paths = valid_paths,

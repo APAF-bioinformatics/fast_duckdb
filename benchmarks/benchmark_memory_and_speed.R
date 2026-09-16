@@ -67,7 +67,7 @@ t_read_proj <- system.time({
   df_proj <- read_parquet_fast(tmp_parquet, columns = c("feature_id", "intensity"))
 })["elapsed"]
 cat(sprintf("   Projected read:         %.3f sec (%.1f MB loaded, %d columns)\n\n",
-            t_read_proj, ncol(df_proj), ncol(df_proj)))
+            t_read_proj, as.numeric(object.size(df_proj)) / 1024^2, ncol(df_proj)))
 
 # 5. DuckDB Direct SQL Query Interoperability
 if (requireNamespace("duckdb", quietly = TRUE) && requireNamespace("DBI", quietly = TRUE)) {
