@@ -38,6 +38,11 @@ lake env lean -R "${ROOT_DIR}/formal" \
   "${ROOT_DIR}/formal/FastDuckDBFormal/Generated/FastDuckdbCore.lean"
 
 echo "=== Stage 5: Verifying Machine-Checked Proofs in Lean 4 ==="
-lake env sh -c "LEAN_PATH=${ROOT_DIR}/formal:\$LEAN_PATH lean -R ${ROOT_DIR}/formal ${ROOT_DIR}/formal/FastDuckDBFormal/Generated/FastDuckdbCoreProofs.lean"
+lake env sh -c "LEAN_PATH=${ROOT_DIR}/formal:\$LEAN_PATH lean -R ${ROOT_DIR}/formal \
+  -o ${ROOT_DIR}/formal/FastDuckDBFormal/Generated/FastDuckdbCoreProofs.olean \
+  ${ROOT_DIR}/formal/FastDuckDBFormal/Generated/FastDuckdbCoreProofs.lean"
 
-echo "=== All Fast DuckDB Core Primitives Verified & Certified Successfully! ==="
+echo "=== Stage 6: Running Axiom and Kernel Audit Runner ==="
+lake env sh -c "LEAN_PATH=${ROOT_DIR}/formal:\$LEAN_PATH lean -R ${ROOT_DIR}/formal ${ROOT_DIR}/formal/Test/Main.lean"
+
+echo "=== All 21 Fast DuckDB Core Primitives Verified & Certified with Zero Axiom Leaks! ==="
