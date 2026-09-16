@@ -13,7 +13,7 @@
 #' String columns that are not dictionary-encoded are returned as lazy
 #' (ALTREP) character vectors by default: R strings are created only when
 #' elements are used, and the whole column is converted on first bulk access.
-#' File metadata is cached per file version; see [clear_parquet_cache()].
+#' File metadata is cached per file version; see `clear_parquet_cache()`.
 #'
 #' @param path Path to a Parquet file, a character vector of files, or a
 #'   directory (all `.parquet` files below it, in sorted order). Multiple files

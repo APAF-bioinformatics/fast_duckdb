@@ -40,6 +40,7 @@ pub(crate) fn mk_char(s: &str) -> ffi::SEXP {
 /// @param filter_cols Names of numeric columns to filter on (may be empty).
 /// @param filter_lo Inclusive lower bounds, one per filter column.
 /// @param filter_hi Inclusive upper bounds, one per filter column.
+/// @keywords internal
 /// @export
 #[extendr]
 fn read_parquet_rust(
@@ -81,6 +82,7 @@ fn read_parquet_rust(
 /// @param row_group_size Rows per Parquet row group.
 /// @param n_threads Encoder threads (0 = all cores).
 /// @param statistics Statistics level ("chunk", "page", "none").
+/// @keywords internal
 /// @export
 #[extendr]
 fn write_parquet_rust(
@@ -103,6 +105,7 @@ fn write_parquet_rust(
 }
 
 /// Reports whether `x` is a lazy string vector: 0 = no, 1 = lazy, 2 = lazy but materialised.
+/// @keywords internal
 /// @export
 #[extendr]
 fn lazy_string_state_rust(x: Robj) -> i32 {
@@ -110,6 +113,7 @@ fn lazy_string_state_rust(x: Robj) -> i32 {
 }
 
 /// Clears the cache of Parquet file metadata.
+/// @keywords internal
 /// @export
 #[extendr]
 fn clear_metadata_cache_rust() {
@@ -126,6 +130,7 @@ fn clear_metadata_cache_rust() {
 /// @param max_val Maximum threshold value (inclusive).
 /// @param compression Compression algorithm.
 /// @param n_threads Worker threads (0 = all cores).
+/// @keywords internal
 /// @export
 #[extendr]
 fn stream_parquet_filter_rust(
@@ -146,6 +151,7 @@ fn stream_parquet_filter_rust(
 /// Inspects schema of a Parquet file without materializing full data.
 ///
 /// @param path Path to Parquet file.
+/// @keywords internal
 /// @export
 #[extendr]
 fn parquet_schema_rust(path: &str) -> Result<Robj> {
