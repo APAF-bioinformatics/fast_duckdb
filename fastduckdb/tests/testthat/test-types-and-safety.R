@@ -306,3 +306,43 @@ test_that("Lazy string columns are written without materialising", {
   write_parquet_fast(df, g, row_group_size = 7000L)
   expect_identical(read_parquet_fast(g)$u, u)
 })
+
+test_that("Filtered reads match base R filtering and skip row groups", {
+  f <- tempfile(fileext = ".parquet")
+  on.exit(unlink(f), add = TRUE)
+  n <- 300000L
+  df <- data.frame(
+    id = seq_len(n),
+    score = ifelse(seq_len(n) %% 13 == 0, NA, (seq_len(n) %% 1000) / 10),
+    tag = paste0("t", seq_len(n)),
+    grp = factor(paste0("g", seq_len(n) %% 5)),
+    day = as.Date("2020-01-01") + seq_len(n) %% 400,
+    stringsAsFactors = FALSE
+  )
+  df$score[5] <- NaN
+  write_parquet_fast(df, f, row_group_size = 50000L)
+
+  base_filter <- function(keep) {
+    out <- df[keep & !is.na(keep), ]
+    rownames(out) <- NULL
+    out
+  }
+  got <- read_parquet_fast(f, filter = list(id = c(120001, 130000)))
+  expect_identical(got, base_filter(df$id >= 120001 & df$id <= 130000))
+
+  got <- read_parquet_fast(f, filter = list(score = c(10, 20.5), id = c(1, 250000)))
+  expect_identical(got, base_filter(df$score >= 10 & df$score <= 20.5 & df$id <= 250000))
+
+  got <- read_parquet_fast(f, columns = c("tag", "grp"), filter = list(id = c(-Inf, 3)))
+  expect_identical(got, base_filter(df$id <= 3)[, c("tag", "grp")])
+
+  expect_equal(nrow(read_parquet_fast(f, filter = list(id = c(n + 1, Inf)))), 0L)
+  expect_equal(nrow(read_parquet_fast(f, filter = list(day = as.Date(c("2020-01-02", "2020-01-02"))))),
+               sum(df$day == as.Date("2020-01-02")))
+  expect_identical(read_parquet_fast(f, filter = list(id = c(1, 10)), lazy_strings = FALSE)$tag, paste0("t", 1:10))
+
+  expect_error(read_parquet_fast(f, filter = list(tag = c(1, 2))), "not numeric")
+  expect_error(read_parquet_fast(f, filter = list(nope = c(1, 2))), "not found")
+  expect_error(read_parquet_fast(f, filter = list(id = c(5, 1))), "lower <= upper")
+  expect_error(read_parquet_fast(f, filter = list(c(1, 2))), "named list")
+})

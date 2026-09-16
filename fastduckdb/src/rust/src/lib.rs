@@ -37,14 +37,35 @@ pub(crate) fn mk_char(s: &str) -> ffi::SEXP {
 /// @param columns Character vector of column names to select (optional).
 /// @param n_threads Decoder threads (0 = all cores).
 /// @param lazy_strings Return plain string columns as lazy ALTREP vectors.
+/// @param filter_cols Names of numeric columns to filter on (may be empty).
+/// @param filter_lo Inclusive lower bounds, one per filter column.
+/// @param filter_hi Inclusive upper bounds, one per filter column.
 /// @export
 #[extendr]
-fn read_parquet_rust(path: &str, columns: Nullable<Vec<String>>, n_threads: i32, lazy_strings: bool) -> Result<Robj> {
+fn read_parquet_rust(
+    path: &str,
+    columns: Nullable<Vec<String>>,
+    n_threads: i32,
+    lazy_strings: bool,
+    filter_cols: Vec<String>,
+    filter_lo: Vec<f64>,
+    filter_hi: Vec<f64>,
+) -> Result<Robj> {
     let col_filter = match &columns {
         Nullable::NotNull(cols) => Some(cols.as_slice()),
         Nullable::Null => None,
     };
-    read::read_parquet(path, col_filter, resolve_threads(n_threads), lazy_strings)
+    let threads = resolve_threads(n_threads);
+    if filter_cols.is_empty() {
+        return read::read_parquet(path, col_filter, threads, lazy_strings);
+    }
+    let filters: Vec<(String, f64, f64)> = filter_cols
+        .into_iter()
+        .zip(filter_lo)
+        .zip(filter_hi)
+        .map(|((c, lo), hi)| (c, lo, hi))
+        .collect();
+    read::read_parquet_filtered(path, col_filter, &filters, threads, lazy_strings)
 }
 
 /// Writes an R data.frame to a Parquet file.

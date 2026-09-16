@@ -11,8 +11,11 @@ NULL
 #' @param columns Character vector of column names to select (optional).
 #' @param n_threads Decoder threads (0 = all cores).
 #' @param lazy_strings Return plain string columns as lazy ALTREP vectors.
+#' @param filter_cols Names of numeric columns to filter on (may be empty).
+#' @param filter_lo Inclusive lower bounds, one per filter column.
+#' @param filter_hi Inclusive upper bounds, one per filter column.
 #' @export
-read_parquet_rust <- function(path, columns, n_threads, lazy_strings) .Call(wrap__read_parquet_rust, path, columns, n_threads, lazy_strings)
+read_parquet_rust <- function(path, columns, n_threads, lazy_strings, filter_cols, filter_lo, filter_hi) .Call(wrap__read_parquet_rust, path, columns, n_threads, lazy_strings, filter_cols, filter_lo, filter_hi)
 
 #' Writes an R data.frame to a Parquet file.
 #'

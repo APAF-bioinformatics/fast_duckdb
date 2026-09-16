@@ -19,21 +19,53 @@
 #' @param columns Optional character vector of column names to project.
 #' @param n_threads Number of decoder threads; `0` uses all cores.
 #' @param lazy_strings Return plain string columns as lazy character vectors.
+#' @param filter Optional named list of numeric ranges, e.g.
+#'   `list(score = c(50, Inf), id = c(1, 1000))`. Only rows where every named
+#'   column lies within its inclusive range are returned; missing and NaN
+#'   values are dropped. Row groups whose min/max statistics rule out a match
+#'   are skipped without being decoded. Filter columns need not be in
+#'   `columns`. Dates may be given as `Date` values.
 #' @return A standard R data.frame.
 #' @export
 read_parquet_fast <- function(path, columns = NULL, n_threads = 0L,
-                              lazy_strings = TRUE) {
+                              lazy_strings = TRUE, filter = NULL) {
   if (!file.exists(path)) {
     stop("File does not exist: ", path)
   }
   if (!is.null(columns)) {
     columns <- as.character(columns)
   }
+  ranges <- parse_filter(filter)
   read_parquet_rust(
     path = path,
     columns = columns,
     n_threads = as.integer(n_threads),
-    lazy_strings = isTRUE(lazy_strings)
+    lazy_strings = isTRUE(lazy_strings),
+    filter_cols = ranges$cols,
+    filter_lo = ranges$lo,
+    filter_hi = ranges$hi
+  )
+}
+
+# Validate a filter list and split it into column names and bounds.
+parse_filter <- function(filter) {
+  if (is.null(filter) || length(filter) == 0) {
+    return(list(cols = character(0), lo = numeric(0), hi = numeric(0)))
+  }
+  if (!is.list(filter) || is.null(names(filter)) || any(!nzchar(names(filter)))) {
+    stop("`filter` must be a named list of c(lower, upper) ranges.")
+  }
+  bounds <- lapply(filter, function(r) {
+    r <- as.numeric(r)
+    if (length(r) != 2 || anyNA(r) || r[1] > r[2]) {
+      stop("Each `filter` entry must be c(lower, upper) with lower <= upper and no NA.")
+    }
+    r
+  })
+  list(
+    cols = names(filter),
+    lo = vapply(bounds, `[[`, numeric(1), 1),
+    hi = vapply(bounds, `[[`, numeric(1), 2)
   )
 }
 
