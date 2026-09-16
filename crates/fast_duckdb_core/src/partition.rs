@@ -1,11 +1,18 @@
 //! Chunk partitioning and batch boundary calculations.
 
 /// Computes the total number of chunks for `total_rows` partitioned into batches of `batch_size`.
+/// Ceiling division without the `total_rows + batch_size - 1` intermediate, so it cannot overflow.
+/// (Written with `/` and `%` rather than `usize::div_ceil`, which Aeneas models only as an axiom.)
 pub fn calc_num_chunks(total_rows: usize, batch_size: usize) -> usize {
-    if batch_size == 0 || total_rows == 0 {
+    if batch_size == 0 {
         0
     } else {
-        (total_rows + batch_size - 1) / batch_size
+        let whole = total_rows / batch_size;
+        if total_rows % batch_size == 0 {
+            whole
+        } else {
+            whole + 1
+        }
     }
 }
 
@@ -65,5 +72,14 @@ mod tests {
             + chunk_len(2, total, batch)
             + chunk_len(3, total, batch);
         assert_eq!(sum_lens, total);
+    }
+
+    #[test]
+    fn test_num_chunks_no_overflow() {
+        assert_eq!(calc_num_chunks(usize::MAX, usize::MAX), 1);
+        assert_eq!(calc_num_chunks(usize::MAX, 2), usize::MAX / 2 + 1);
+        assert_eq!(calc_num_chunks(usize::MAX - 1, usize::MAX), 1);
+        assert_eq!(calc_num_chunks(0, 7), 0);
+        assert_eq!(calc_num_chunks(7, 0), 0);
     }
 }

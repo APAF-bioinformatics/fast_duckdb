@@ -93,7 +93,53 @@ theorem partition_calc_num_chunks_zero_rows (batch : Std.Usize) :
   unfold partition.calc_num_chunks
   by_cases h : batch = 0#usize
   · simp [h]
-  · simp [h]
+  · simp only [h, if_false]
+    have hb : batch.val ≠ 0 := by intro hv; apply h; scalar_tac
+    step*
+    all_goals simp_all [UScalar.eq_equiv]
+
+/-- Ceiling division agrees with floor division when the remainder is zero. -/
+theorem nat_ceil_div_of_mod_eq_zero (t b : Nat) (hb : 0 < b) (h : t % b = 0) :
+    (t + b - 1) / b = t / b := by
+  have ht : t = b * (t / b) := by have := Nat.div_add_mod t b; omega
+  have e : t + b - 1 = (b - 1) + b * (t / b) := by omega
+  rw [e, Nat.add_mul_div_left _ _ hb, Nat.div_eq_of_lt (by omega)]
+  simp
+
+/-- Ceiling division is floor division plus one when the remainder is non-zero. -/
+theorem nat_ceil_div_of_mod_ne_zero (t b : Nat) (hb : 0 < b) (h : t % b ≠ 0) :
+    (t + b - 1) / b = t / b + 1 := by
+  have hdm := Nat.div_add_mod t b
+  have hr := Nat.mod_lt t hb
+  have e : t + b - 1 = (t % b + b - 1) + b * (t / b) := by omega
+  rw [e, Nat.add_mul_div_left _ _ hb]
+  have : (t % b + b - 1) / b = 1 := Nat.div_eq_of_lt_le (by omega) (by omega)
+  omega
+
+/-- With a non-zero remainder, floor division plus one never exceeds the dividend. -/
+theorem nat_div_succ_le_of_mod_ne_zero (t b : Nat) (h : t % b ≠ 0) : t / b + 1 ≤ t := by
+  have hdm := Nat.div_add_mod t b
+  rcases Nat.eq_zero_or_pos b with hb | hb
+  · subst hb; simp at h ⊢; omega
+  · have : t / b ≤ b * (t / b) := Nat.le_mul_of_pos_left _ hb
+    omega
+
+/-- For any positive batch size, the chunk count is the ceiling of total / batch and the
+    computation never overflows: no bound on `total + batch` is required. -/
+theorem partition_calc_num_chunks_spec (total batch : Std.Usize) (hb : 0 < batch.val) :
+    partition.calc_num_chunks total batch
+      ⦃ res => res.val = (total.val + batch.val - 1) / batch.val ⦄ := by
+  unfold partition.calc_num_chunks
+  have h : batch ≠ 0#usize := by intro h; subst h; simp at hb
+  simp only [h, if_false]
+  step*
+  · have hi : total.val % batch.val = 0 := by simp_all
+    rw [nat_ceil_div_of_mod_eq_zero _ _ hb hi]; simp_all
+  · have hi : total.val % batch.val ≠ 0 := by intro e; simp_all [UScalar.eq_equiv]
+    have := nat_div_succ_le_of_mod_ne_zero total.val batch.val hi
+    scalar_tac
+  · have hi : total.val % batch.val ≠ 0 := by intro e; simp_all [UScalar.eq_equiv]
+    rw [nat_ceil_div_of_mod_ne_zero _ _ hb hi]; simp_all
 
 /-- Chunk start index evaluates to chunk_idx * batch_size under non-overflow precondition. -/
 theorem partition_chunk_start_val (idx batch : Std.Usize) (h : idx.val * batch.val ≤ Std.Usize.max) :
@@ -142,7 +188,12 @@ theorem partition_is_valid_chunk_idx_zero_rows (idx batch : Std.Usize) :
     partition.is_valid_chunk_idx idx 0#usize batch ⦃ res => res = false ⦄ := by
   unfold partition.is_valid_chunk_idx
   unfold partition.calc_num_chunks
-  by_cases h : batch = 0#usize <;> simp [h]
+  by_cases h : batch = 0#usize
+  · simp [h]
+  · simp only [h, if_false]
+    have hb : batch.val ≠ 0 := by intro hv; apply h; scalar_tac
+    step*
+    all_goals simp_all [UScalar.eq_equiv]
 
 /-!
   ==============================================================================

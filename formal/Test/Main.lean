@@ -45,6 +45,18 @@ open FastDuckDBFormal.Proofs
 #check partition_calc_num_chunks_zero_rows
 #print axioms partition_calc_num_chunks_zero_rows
 
+#check nat_ceil_div_of_mod_eq_zero
+#print axioms nat_ceil_div_of_mod_eq_zero
+
+#check nat_ceil_div_of_mod_ne_zero
+#print axioms nat_ceil_div_of_mod_ne_zero
+
+#check nat_div_succ_le_of_mod_ne_zero
+#print axioms nat_div_succ_le_of_mod_ne_zero
+
+#check partition_calc_num_chunks_spec
+#print axioms partition_calc_num_chunks_spec
+
 #check partition_chunk_start_val
 #print axioms partition_chunk_start_val
 
@@ -85,4 +97,4 @@ open FastDuckDBFormal.Proofs
 #print axioms schema_is_valid_tag_code_false
 
 def main : IO Unit := do
-  IO.println "=== All 21 Fast DuckDB Core theorems type-checked and verified with zero unexpected axioms! ==="
+  IO.println "=== All 25 Fast DuckDB Core theorems type-checked and verified with zero unexpected axioms! ==="

@@ -61,7 +61,7 @@ fast_duckdb/
 - **Metadata Cache**: Parquet footers are cached per file version (path, size, mtime, inode) for fast repeated reads.
 - **Type Fidelity**: round-trips factors (with level order), `Date`, `POSIXct` (with time zone) and `integer64`; reads DuckDB/Arrow narrow integers, floats, decimals, dates, timestamps and dictionary columns. Unsupported types raise an error.
 - **Safe Writes & Filters**: output is written to a temporary file and renamed into place; stream filters refuse to overwrite their inputs and reject mismatched schemas.
-- **Formally Verified Core**: 21 Lean 4 theorems cover bitmap sizing, chunk bounds, schema tags and dictionary heuristics with zero axiom leaks.
+- **Formally Verified Core**: 25 Lean 4 theorems cover bitmap sizing, overflow-free chunk counting, chunk bounds, schema tags and dictionary heuristics with zero axiom leaks.
 - **Loop-Free R**: R code follows functional standards (`lapply` / `purrr`).
 
 ---

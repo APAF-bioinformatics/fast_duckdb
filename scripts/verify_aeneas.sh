@@ -45,4 +45,4 @@ lake env sh -c "LEAN_PATH=${ROOT_DIR}/formal:\$LEAN_PATH lean -R ${ROOT_DIR}/for
 echo "=== Stage 6: Running Axiom and Kernel Audit Runner ==="
 lake env sh -c "LEAN_PATH=${ROOT_DIR}/formal:\$LEAN_PATH lean -R ${ROOT_DIR}/formal ${ROOT_DIR}/formal/Test/Main.lean"
 
-echo "=== All 21 Fast DuckDB Core Primitives Verified & Certified with Zero Axiom Leaks! ==="
+echo "=== All 25 Fast DuckDB Core Theorems Verified & Certified with Zero Axiom Leaks! ==="

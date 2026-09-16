@@ -92,29 +92,28 @@ def dictionary.should_fallback_plain
     ok (i > i1)
 
 /-- [fast_duckdb_core::partition::calc_num_chunks]:
-    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 4:0-10:1
+    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 6:0-17:1
     Visibility: public -/
 def partition.calc_num_chunks
   (total_rows : Std.Usize) (batch_size : Std.Usize) : Result Std.Usize := do
   if batch_size = 0#usize
   then ok 0#usize
   else
-    if total_rows = 0#usize
-    then ok 0#usize
-    else
-      let i ← total_rows + batch_size
-      let i1 ← i - 1#usize
-      i1 / batch_size
+    let whole ← total_rows / batch_size
+    let i ← total_rows % batch_size
+    if i = 0#usize
+    then ok whole
+    else whole + 1#usize
 
 /-- [fast_duckdb_core::partition::chunk_start]:
-    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 13:0-15:1
+    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 20:0-22:1
     Visibility: public -/
 def partition.chunk_start
   (chunk_idx : Std.Usize) (batch_size : Std.Usize) : Result Std.Usize := do
   chunk_idx * batch_size
 
 /-- [fast_duckdb_core::partition::chunk_end]:
-    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 18:0-26:1
+    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 25:0-33:1
     Visibility: public -/
 def partition.chunk_end
   (chunk_idx : Std.Usize) (total_rows : Std.Usize) (batch_size : Std.Usize) :
@@ -127,7 +126,7 @@ def partition.chunk_end
   else ok candidate
 
 /-- [fast_duckdb_core::partition::chunk_len]:
-    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 29:0-37:1
+    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 36:0-44:1
     Visibility: public -/
 def partition.chunk_len
   (chunk_idx : Std.Usize) (total_rows : Std.Usize) (batch_size : Std.Usize) :
@@ -140,7 +139,7 @@ def partition.chunk_len
   else ok 0#usize
 
 /-- [fast_duckdb_core::partition::is_valid_chunk_idx]:
-    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 40:0-43:1
+    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 47:0-50:1
     Visibility: public -/
 def partition.is_valid_chunk_idx
   (chunk_idx : Std.Usize) (total_rows : Std.Usize) (batch_size : Std.Usize) :
