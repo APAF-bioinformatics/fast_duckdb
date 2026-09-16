@@ -21,3 +21,10 @@ arrow = { version = "60", default-features = false }
 arrow-array = "60"
 arrow-buffer = "60"
 arrow-schema = "60"
+
+# Used when the package is installed from a source tarball, where this crate is the Cargo
+# root. Repository builds use the identical profile in the workspace root Cargo.toml.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
