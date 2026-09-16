@@ -84,6 +84,8 @@ test_that("Many row groups and threads reassemble rows in order", {
     s = ifelse(seq_len(n) %% 11 == 0, NA_character_, paste0("k", seq_len(n) %% 97)),
     u = paste0("unique_", seq_len(n)),
     b = ifelse(seq_len(n) %% 5 == 0, NA, seq_len(n) %% 2 == 0),
+    d = as.Date(ifelse(seq_len(n) %% 13 == 0, NA, seq_len(n) %% 4000), origin = "1970-01-01"),
+    t = as.POSIXct(ifelse(seq_len(n) %% 17 == 0, NA, seq_len(n) * 60.5), origin = "1970-01-01", tz = "UTC"),
     stringsAsFactors = FALSE
   )
   write_parquet_fast(df, tmp_file, row_group_size = 7919L, n_threads = 4L)

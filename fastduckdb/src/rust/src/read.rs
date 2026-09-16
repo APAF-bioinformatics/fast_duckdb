@@ -8,6 +8,7 @@ use arrow::compute::cast;
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Date32Type, Float64Type, Int32Type, TimestampMicrosecondType};
 use arrow_array::{Array, ArrayRef, StringArray};
+use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field, TimeUnit};
 use extendr_api::prelude::*;
 use extendr_ffi as ffi;
@@ -67,43 +68,58 @@ fn column_kind(field: &Field, hinted: bool, lazy_strings: bool) -> Result<Kind> 
 #[derive(Clone, Copy)]
 struct DataPtr(usize);
 
+/// Overwrites null positions with `na`, walking validity 64 bits at a time and
+/// filling each run of nulls with one `fill` call.
+fn patch_nulls<T: Copy>(out: &mut [T], nulls: Option<&NullBuffer>, na: T) {
+    let Some(nulls) = nulls.filter(|n| n.null_count() > 0) else { return };
+    let mut pos = 0;
+    for (start, end) in nulls.valid_slices() {
+        out[pos..start].fill(na);
+        pos = end;
+    }
+    out[pos..].fill(na);
+}
+
 /// Copies a numeric Arrow column into R memory at `offset`. Runs on worker threads, no R API calls.
+/// Values are converted without per-element branches; nulls are patched afterwards.
 fn fill_numeric(kind: &Kind, arr: &ArrayRef, dst: DataPtr, offset: usize, na_real: f64) -> std::result::Result<(), String> {
     let n = arr.len();
     let cast_to = |t: &DataType| cast(arr, t).map_err(|e| format!("Cast error: {}", e));
     // SAFETY: each (column, row range) is written by exactly one worker and lies inside the vector.
+    let ints = || unsafe { std::slice::from_raw_parts_mut((dst.0 as *mut i32).add(offset), n) };
+    let reals = || unsafe { std::slice::from_raw_parts_mut((dst.0 as *mut f64).add(offset), n) };
     match kind {
         Kind::Logical => {
-            let out = unsafe { std::slice::from_raw_parts_mut((dst.0 as *mut i32).add(offset), n) };
-            if let Some(b) = arr.as_boolean_opt() {
-                out.iter_mut().enumerate().for_each(|(i, o)| *o = if b.is_null(i) { i32::MIN } else { b.value(i) as i32 });
-            } else {
-                out.fill(i32::MIN);
+            let out = ints();
+            match arr.as_boolean_opt() {
+                Some(b) => {
+                    out.fill(0);
+                    b.values().set_slices().for_each(|(start, end)| out[start..end].fill(1));
+                    patch_nulls(out, b.nulls(), i32::MIN);
+                }
+                None => out.fill(i32::MIN),
             }
         }
         Kind::Integer => {
             let a = cast_to(&DataType::Int32)?;
             let a = a.as_primitive::<Int32Type>();
-            let out = unsafe { std::slice::from_raw_parts_mut((dst.0 as *mut i32).add(offset), n) };
+            let out = ints();
             out.copy_from_slice(a.values());
-            if a.null_count() > 0 {
-                a.nulls().unwrap().iter().zip(out.iter_mut()).for_each(|(v, o)| if !v { *o = i32::MIN });
-            }
+            patch_nulls(out, a.nulls(), i32::MIN);
         }
         Kind::Double => {
             let a = cast_to(&DataType::Float64)?;
             let a = a.as_primitive::<Float64Type>();
-            let out = unsafe { std::slice::from_raw_parts_mut((dst.0 as *mut f64).add(offset), n) };
+            let out = reals();
             out.copy_from_slice(a.values());
-            if a.null_count() > 0 {
-                a.nulls().unwrap().iter().zip(out.iter_mut()).for_each(|(v, o)| if !v { *o = na_real });
-            }
+            patch_nulls(out, a.nulls(), na_real);
         }
         Kind::Date => {
             let a = cast_to(&DataType::Date32)?;
             let a = a.as_primitive::<Date32Type>();
-            let out = unsafe { std::slice::from_raw_parts_mut((dst.0 as *mut f64).add(offset), n) };
-            out.iter_mut().enumerate().for_each(|(i, o)| *o = if a.is_null(i) { na_real } else { a.value(i) as f64 });
+            let out = reals();
+            out.iter_mut().zip(a.values().iter()).for_each(|(o, &v)| *o = v as f64);
+            patch_nulls(out, a.nulls(), na_real);
         }
         Kind::Timestamp(_) => {
             let tz = match arr.data_type() {
@@ -112,8 +128,9 @@ fn fill_numeric(kind: &Kind, arr: &ArrayRef, dst: DataPtr, offset: usize, na_rea
             };
             let a = cast_to(&DataType::Timestamp(TimeUnit::Microsecond, tz))?;
             let a = a.as_primitive::<TimestampMicrosecondType>();
-            let out = unsafe { std::slice::from_raw_parts_mut((dst.0 as *mut f64).add(offset), n) };
-            out.iter_mut().enumerate().for_each(|(i, o)| *o = if a.is_null(i) { na_real } else { a.value(i) as f64 / 1e6 });
+            let out = reals();
+            out.iter_mut().zip(a.values().iter()).for_each(|(o, &v)| *o = v as f64 / 1e6);
+            patch_nulls(out, a.nulls(), na_real);
         }
         Kind::Character | Kind::LazyCharacter | Kind::Factor => unreachable!(),
     }
