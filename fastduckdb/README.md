@@ -62,20 +62,21 @@ the process baseline.
 
 | Task | `fastduckdb` | DuckDB (DBI) |
 | :--- | :--- | :--- |
-| Write 2M rows × 5 numeric cols | **0.040 s** (+66 MB) | 0.164 s (+66 MB) |
-| Read the same | **0.027 s** (+180 MB) | 0.045 s (+272 MB) |
-| Write 1M rows × 4 text cols | **0.040 s** (+88 MB) | 0.139 s (+98 MB) |
-| Read the same (lazy strings, default) | **0.016 s** (+139 MB) | 0.144 s (+344 MB) |
-| Read the same and touch every string | **0.124 s** (+249 MB) | 0.196 s (+334 MB) |
-| Read the same, `lazy_strings = FALSE` | **0.065 s** (+281 MB) | — |
-| Write 50k rows × 200 cols | **0.032 s** (+152 MB) | 0.174 s (+438 MB) |
-| Read the same | **0.035 s** (+346 MB) | 0.067 s (+588 MB) |
-| Read 2 of 200 cols | **0.001 s** | 0.002 s |
-| 30 × write+read of 1M text rows | **5.2 s**, final RSS 426 MB | 11.4 s, final RSS 588 MB |
-| Read → `df[rows, ]` → write, 1M text rows | **0.079 s** | 0.288 s |
-| 5% id range of 2M rows via `filter` | **0.008 s** | 0.007 s (SQL `WHERE`) |
-| Half of 1M text rows via `filter` | **0.055 s** | 0.136 s (SQL `WHERE`) |
-| 10 files × 100k rows | **0.025 s** lazy / 0.060 s eager | 0.149 s (glob) |
+| Write 2M rows × 5 numeric cols | **0.037 s** (+72 MB) | 0.154 s (+68 MB) |
+| Read 2M rows × 5 numeric cols | **0.024 s** (+123 MB) | 0.038 s (+228 MB) |
+| Write 1M rows × 4 text cols | **0.039 s** (+90 MB) | 0.132 s (+104 MB) |
+| Read 1M rows × 4 text cols (lazy) | **0.018 s** (+118 MB) | 0.143 s (+346 MB) |
+| … and touch every string | **0.127 s** (+245 MB) | 0.192 s (+359 MB) |
+| Write 50k rows × 200 cols | **0.030 s** (+137 MB) | 0.169 s (+532 MB) |
+| Read 50k rows × 200 cols | **0.026 s** (+436 MB) | 0.056 s (+426 MB) |
+| Read 2 of 200 cols | **0.001 s** | 0.001 s |
+| 30 × write+read of 1M text rows | **4.9 s**, RSS 399 MB | 9.8 s, RSS 563 MB |
+| 200 × write+read of 5k rows | **0.25 s** | 0.50 s |
+| Read → `df[rows, ]` → write, 1M text rows | **0.060 s** (eager strings 0.203 s) | 0.255 s |
+| 5% id range of 2M rows via `filter` | **0.007 s** (read-then-filter 0.048 s) | 0.008 s (SQL `WHERE`) |
+| Half of 1M text rows via `filter` | **0.038 s** (read-then-filter 0.169 s) | 0.067 s (SQL `WHERE`) |
+| 10 files × 100k rows | **0.024 s** lazy / 0.081 s eager (`lapply`+`rbind` 0.311 s) | 0.165 s (glob) |
+| Stream-filter 10 files, keep half | **0.032 s**, peak 234 MB | — |
 
 Timings depend on machine load and disk throughput: on a heavily loaded machine with throttled
 disk writes, writes were I/O-bound for both engines (fastduckdb 0.07–0.27 s, DuckDB 0.17–0.41 s).
