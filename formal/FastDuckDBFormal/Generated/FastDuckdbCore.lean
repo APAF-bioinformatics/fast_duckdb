@@ -18,7 +18,7 @@ set_option maxRecDepth 2048
 namespace fast_duckdb_core
 
 /-- [fast_duckdb_core::bitmap::set_bit]:
-    Source: 'crates/fast_duckdb_core/src/bitmap.rs', lines 4:0-11:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/bitmap.rs', lines 4:0-11:1
     Visibility: public -/
 def bitmap.set_bit
   (byte : Std.U8) (bit_idx : Std.Usize) (val : Bool) : Result Std.U8 := do
@@ -30,7 +30,7 @@ def bitmap.set_bit
        ok (byte &&& i1)
 
 /-- [fast_duckdb_core::bitmap::get_bit]:
-    Source: 'crates/fast_duckdb_core/src/bitmap.rs', lines 14:0-17:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/bitmap.rs', lines 14:0-17:1
     Visibility: public -/
 def bitmap.get_bit (byte : Std.U8) (bit_idx : Std.Usize) : Result Bool := do
   let i ← bit_idx % 8#usize
@@ -39,7 +39,7 @@ def bitmap.get_bit (byte : Std.U8) (bit_idx : Std.Usize) : Result Bool := do
   ok (i1 != 0#u8)
 
 /-- [fast_duckdb_core::bitmap::calc_required_bytes]:
-    Source: 'crates/fast_duckdb_core/src/bitmap.rs', lines 20:0-26:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/bitmap.rs', lines 20:0-26:1
     Visibility: public -/
 def bitmap.calc_required_bytes (num_bits : Std.Usize) : Result Std.Usize := do
   if num_bits = 0#usize
@@ -48,7 +48,7 @@ def bitmap.calc_required_bytes (num_bits : Std.Usize) : Result Std.Usize := do
        i / 8#usize
 
 /-- [fast_duckdb_core::bitmap::is_bit_valid_in_slice]:
-    Source: 'crates/fast_duckdb_core/src/bitmap.rs', lines 29:0-36:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/bitmap.rs', lines 29:0-36:1
     Visibility: public -/
 def bitmap.is_bit_valid_in_slice
   (slice : Slice Std.U8) (idx : Std.Usize) : Result Bool := do
@@ -62,14 +62,14 @@ def bitmap.is_bit_valid_in_slice
   else ok false
 
 /-- [fast_duckdb_core::dictionary::is_dict_index_in_bounds]:
-    Source: 'crates/fast_duckdb_core/src/dictionary.rs', lines 4:0-6:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/dictionary.rs', lines 4:0-6:1
     Visibility: public -/
 def dictionary.is_dict_index_in_bounds
   (index : Std.Usize) (dict_len : Std.Usize) : Result Bool := do
   ok (index < dict_len)
 
 /-- [fast_duckdb_core::dictionary::calc_dictionary_capacity]:
-    Source: 'crates/fast_duckdb_core/src/dictionary.rs', lines 9:0-15:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/dictionary.rs', lines 9:0-15:1
     Visibility: public -/
 def dictionary.calc_dictionary_capacity
   (distinct_count : Std.Usize) (max_capacity : Std.Usize) :
@@ -80,7 +80,7 @@ def dictionary.calc_dictionary_capacity
   else ok distinct_count
 
 /-- [fast_duckdb_core::dictionary::should_fallback_plain]:
-    Source: 'crates/fast_duckdb_core/src/dictionary.rs', lines 19:0-25:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/dictionary.rs', lines 19:0-25:1
     Visibility: public -/
 def dictionary.should_fallback_plain
   (distinct_count : Std.Usize) (total_rows : Std.Usize) : Result Bool := do
@@ -92,7 +92,7 @@ def dictionary.should_fallback_plain
     ok (i > i1)
 
 /-- [fast_duckdb_core::partition::calc_num_chunks]:
-    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 6:0-17:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/partition.rs', lines 6:0-17:1
     Visibility: public -/
 def partition.calc_num_chunks
   (total_rows : Std.Usize) (batch_size : Std.Usize) : Result Std.Usize := do
@@ -106,14 +106,14 @@ def partition.calc_num_chunks
     else whole + 1#usize
 
 /-- [fast_duckdb_core::partition::chunk_start]:
-    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 20:0-22:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/partition.rs', lines 20:0-22:1
     Visibility: public -/
 def partition.chunk_start
   (chunk_idx : Std.Usize) (batch_size : Std.Usize) : Result Std.Usize := do
   chunk_idx * batch_size
 
 /-- [fast_duckdb_core::partition::chunk_end]:
-    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 25:0-33:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/partition.rs', lines 25:0-33:1
     Visibility: public -/
 def partition.chunk_end
   (chunk_idx : Std.Usize) (total_rows : Std.Usize) (batch_size : Std.Usize) :
@@ -126,7 +126,7 @@ def partition.chunk_end
   else ok candidate
 
 /-- [fast_duckdb_core::partition::chunk_len]:
-    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 36:0-44:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/partition.rs', lines 36:0-44:1
     Visibility: public -/
 def partition.chunk_len
   (chunk_idx : Std.Usize) (total_rows : Std.Usize) (batch_size : Std.Usize) :
@@ -139,7 +139,7 @@ def partition.chunk_len
   else ok 0#usize
 
 /-- [fast_duckdb_core::partition::is_valid_chunk_idx]:
-    Source: 'crates/fast_duckdb_core/src/partition.rs', lines 47:0-50:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/partition.rs', lines 47:0-50:1
     Visibility: public -/
 def partition.is_valid_chunk_idx
   (chunk_idx : Std.Usize) (total_rows : Std.Usize) (batch_size : Std.Usize) :
@@ -149,7 +149,7 @@ def partition.is_valid_chunk_idx
   ok (chunk_idx < n)
 
 /-- [fast_duckdb_core::schema::DataTypeTag]
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 5:0-11:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 5:0-11:1
     Visibility: public -/
 @[discriminant u8]
 inductive schema.DataTypeTag where
@@ -160,7 +160,7 @@ inductive schema.DataTypeTag where
 | Utf8 : schema.DataTypeTag
 
 /-- [fast_duckdb_core::schema::{impl core::fmt::Debug for fast_duckdb_core::schema::DataTypeTag}::fmt]:
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 3:9-3:14
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 3:9-3:14
     Visibility: public -/
 def schema.DataTypeTag.Insts.CoreFmtDebug.fmt
   (self : schema.DataTypeTag) (f : core.fmt.Formatter) :
@@ -176,7 +176,7 @@ def schema.DataTypeTag.Insts.CoreFmtDebug.fmt
   | schema.DataTypeTag.Utf8 => core.fmt.Formatter.write_str f (toStr "Utf8")
 
 /-- Trait implementation: [fast_duckdb_core::schema::{impl core::fmt::Debug for fast_duckdb_core::schema::DataTypeTag}]
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 3:9-3:14 -/
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 3:9-3:14 -/
 @[reducible]
 def schema.DataTypeTag.Insts.CoreFmtDebug : core.fmt.Debug schema.DataTypeTag
   := {
@@ -184,14 +184,14 @@ def schema.DataTypeTag.Insts.CoreFmtDebug : core.fmt.Debug schema.DataTypeTag
 }
 
 /-- [fast_duckdb_core::schema::{impl core::clone::Clone for fast_duckdb_core::schema::DataTypeTag}::clone]:
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 3:16-3:21
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 3:16-3:21
     Visibility: public -/
 def schema.DataTypeTag.Insts.CoreCloneClone.clone
   (self : schema.DataTypeTag) : Result schema.DataTypeTag := do
   ok self
 
 /-- Trait implementation: [fast_duckdb_core::schema::{impl core::clone::Clone for fast_duckdb_core::schema::DataTypeTag}]
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 3:16-3:21 -/
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 3:16-3:21 -/
 @[reducible]
 def schema.DataTypeTag.Insts.CoreCloneClone : core.clone.Clone
   schema.DataTypeTag := {
@@ -199,7 +199,7 @@ def schema.DataTypeTag.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [fast_duckdb_core::schema::{impl core::marker::Copy for fast_duckdb_core::schema::DataTypeTag}]
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 3:23-3:27 -/
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 3:23-3:27 -/
 @[reducible]
 def schema.DataTypeTag.Insts.CoreMarkerCopy : core.marker.Copy
   schema.DataTypeTag := {
@@ -207,14 +207,14 @@ def schema.DataTypeTag.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- Trait implementation: [fast_duckdb_core::schema::{impl core::marker::StructuralPartialEq for fast_duckdb_core::schema::DataTypeTag}]
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 3:29-3:38 -/
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 3:29-3:38 -/
 @[reducible]
 def schema.DataTypeTag.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq schema.DataTypeTag := {
 }
 
 /-- [fast_duckdb_core::schema::{impl core::cmp::PartialEq<fast_duckdb_core::schema::DataTypeTag> for fast_duckdb_core::schema::DataTypeTag}::eq]:
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 3:29-3:38
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 3:29-3:38
     Visibility: public -/
 def schema.DataTypeTag.Insts.CoreCmpPartialEqDataTypeTag.eq
   (self : schema.DataTypeTag) (other : schema.DataTypeTag) : Result Bool := do
@@ -223,7 +223,7 @@ def schema.DataTypeTag.Insts.CoreCmpPartialEqDataTypeTag.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [fast_duckdb_core::schema::{impl core::cmp::PartialEq<fast_duckdb_core::schema::DataTypeTag> for fast_duckdb_core::schema::DataTypeTag}]
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 3:29-3:38 -/
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 3:29-3:38 -/
 @[reducible]
 def schema.DataTypeTag.Insts.CoreCmpPartialEqDataTypeTag : core.cmp.PartialEq
   schema.DataTypeTag schema.DataTypeTag := {
@@ -231,14 +231,14 @@ def schema.DataTypeTag.Insts.CoreCmpPartialEqDataTypeTag : core.cmp.PartialEq
 }
 
 /-- [fast_duckdb_core::schema::{impl core::cmp::Eq for fast_duckdb_core::schema::DataTypeTag}::assert_fields_are_eq]:
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 3:40-3:42
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 3:40-3:42
     Visibility: public -/
 def schema.DataTypeTag.Insts.CoreCmpEq.assert_fields_are_eq
   (self : schema.DataTypeTag) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [fast_duckdb_core::schema::{impl core::cmp::Eq for fast_duckdb_core::schema::DataTypeTag}]
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 3:40-3:42 -/
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 3:40-3:42 -/
 @[reducible]
 def schema.DataTypeTag.Insts.CoreCmpEq : core.cmp.Eq schema.DataTypeTag := {
   partialEqInst := schema.DataTypeTag.Insts.CoreCmpPartialEqDataTypeTag
@@ -247,7 +247,7 @@ def schema.DataTypeTag.Insts.CoreCmpEq : core.cmp.Eq schema.DataTypeTag := {
 }
 
 /-- [fast_duckdb_core::schema::is_numeric]:
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 14:0-19:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 14:0-19:1
     Visibility: public -/
 def schema.is_numeric (tag : schema.DataTypeTag) : Result Bool := do
   match tag with
@@ -258,7 +258,7 @@ def schema.is_numeric (tag : schema.DataTypeTag) : Result Bool := do
   | schema.DataTypeTag.Utf8 => ok false
 
 /-- [fast_duckdb_core::schema::fixed_byte_size]:
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 22:0-30:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 22:0-30:1
     Visibility: public -/
 def schema.fixed_byte_size (tag : schema.DataTypeTag) : Result Std.Usize := do
   match tag with
@@ -269,14 +269,14 @@ def schema.fixed_byte_size (tag : schema.DataTypeTag) : Result Std.Usize := do
   | schema.DataTypeTag.Utf8 => ok 0#usize
 
 /-- [fast_duckdb_core::schema::is_projection_in_bounds]:
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 33:0-35:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 33:0-35:1
     Visibility: public -/
 def schema.is_projection_in_bounds
   (col_idx : Std.Usize) (total_cols : Std.Usize) : Result Bool := do
   ok (col_idx < total_cols)
 
 /-- [fast_duckdb_core::schema::is_valid_tag_code]:
-    Source: 'crates/fast_duckdb_core/src/schema.rs', lines 38:0-40:1
+    Source: 'fastduckdb/src/rust/crates/fast_duckdb_core/src/schema.rs', lines 38:0-40:1
     Visibility: public -/
 def schema.is_valid_tag_code (code : Std.U8) : Result Bool := do
   ok (code <= 4#u8)

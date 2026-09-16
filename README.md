@@ -14,7 +14,7 @@ DuckDB, Arrow and Spark read directly. Core algorithmic primitives are verified 
 
 ```
 fast_duckdb/
-├── crates/
+├── crates -> fastduckdb/src/rust/crates   # symlink; the crates live inside the R package
 │   ├── fast_duckdb_core/       # Pure algorithmic primitives (Aeneas verification target)
 │   │   ├── src/bitmap.rs       # Null bitmap packing
 │   │   ├── src/partition.rs    # Chunk partitioning & range bounds
@@ -45,8 +45,10 @@ fast_duckdb/
 └── references.md               # Registry of all external dependencies and URLs
 ```
 
-`fast_duckdb_core` is the Aeneas verification target; the I/O hot paths live in
-`fast_duckdb_engine` and the R binding and do not call it.
+`fast_duckdb_core` is the Aeneas verification target; its partition primitives are used by the
+writer for row-group and slice ranges. The crates sit inside the R package so that
+`R CMD build` produces a self-contained source tarball; the root `crates` symlink keeps the
+original paths working.
 
 ---
 
@@ -142,7 +144,8 @@ newer than the linker), point `SDKROOT` at an older SDK, e.g.
 ### 3. Install the R Package
 
 ```bash
-R CMD INSTALL fastduckdb
+R CMD INSTALL fastduckdb                 # from the repository
+R CMD build fastduckdb && R CMD INSTALL fastduckdb_0.1.0.tar.gz   # or from a source tarball
 ```
 
 ### 4. Run Automated R Unit Tests

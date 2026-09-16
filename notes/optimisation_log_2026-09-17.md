@@ -40,8 +40,9 @@ under varying load, so compare rows within a table rather than across sessions.
 - **Full string materialisation** (e.g. `nchar()` over 1M unique strings, 0.127 s) is bound by
   R's single-threaded global string cache (`mkCharLenCE`).
 - **Write throughput** is bound by the operating system when disk writes are throttled.
-- **Packaging**: the R package's Rust crate depends on `../../../crates`, so `R CMD build`
-  tarballs are not self-contained yet.
+- **Packaging**: fixed — the crates now live in `fastduckdb/src/rust/crates` (root `crates` is a
+  symlink), and a tarball from `R CMD build` installs and runs. Dependencies are resolved from
+  crates.io at install time (no vendored sources or lockfile in the tarball yet).
 - **macOS SDK**: on this machine, linking requires `SDKROOT` pointing at MacOSX26.5.sdk.
 
 <!-- APAF Bioinformatics | R_is_for_Robot | Approved -->
