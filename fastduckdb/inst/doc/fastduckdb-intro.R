@@ -34,6 +34,22 @@ df_subset <- read_parquet_fast(tmp_file, columns = c("sample_id", "concentration
 print(df_subset)
 
 
+## ----filter-------------------------------------------------------------------
+high <- read_parquet_fast(tmp_file, filter = list(concentration = c(50, Inf)))
+print(high)
+
+
+## ----multifile----------------------------------------------------------------
+parts_dir <- tempfile("parts")
+dir.create(parts_dir)
+invisible(lapply(1:3, function(i) {
+  write_parquet_fast(df[df$replicate %% 3 == i - 1, ], file.path(parts_dir, sprintf("part-%d.parquet", i)))
+}))
+combined <- read_parquet_fast(parts_dir)
+nrow(combined)
+unlink(parts_dir, recursive = TRUE)
+
+
 ## ----schema-------------------------------------------------------------------
 schema <- parquet_schema_fast(tmp_file)
 print(schema)
