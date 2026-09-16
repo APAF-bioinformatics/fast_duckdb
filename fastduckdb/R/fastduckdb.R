@@ -129,7 +129,7 @@ prepare_column <- function(x) {
 #'
 #' Supported columns: double, integer, logical, character, factor (stored as
 #' a dictionary), `Date`, `POSIXct`/`POSIXlt` (microsecond timestamps with
-#' their time zone) and `bit64::integer64`.
+#' their time zone; sub-microsecond digits are rounded) and `bit64::integer64`.
 #'
 #' @param df An R data.frame or named list of equal-length vectors.
 #' @param path Destination path for the Parquet file.

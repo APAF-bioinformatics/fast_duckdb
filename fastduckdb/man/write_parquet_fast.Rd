@@ -41,5 +41,5 @@ and renamed into place, so a failed write never leaves a partial file.
 \details{
 Supported columns: double, integer, logical, character, factor (stored as
 a dictionary), \code{Date}, \code{POSIXct}/\code{POSIXlt} (microsecond timestamps with
-their time zone) and \code{bit64::integer64}.
+their time zone; sub-microsecond digits are rounded) and \code{bit64::integer64}.
 }
