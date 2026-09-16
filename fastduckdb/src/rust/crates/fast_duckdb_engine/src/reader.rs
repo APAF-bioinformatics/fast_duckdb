@@ -6,8 +6,10 @@ use std::path::Path;
 use arrow::compute::cast;
 use arrow_array::{Array, ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray};
 use arrow_schema::{DataType, Field, FieldRef, Schema, SchemaRef};
+pub use parquet::arrow::arrow_reader::RowSelection;
 use parquet::arrow::arrow_reader::{
     ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder,
+    RowSelectionPolicy,
 };
 use parquet::arrow::ProjectionMask;
 use parquet::basic::Encoding;
@@ -151,17 +153,30 @@ impl ParquetReadPlan {
         prune_row_groups(self.metadata.metadata(), self.metadata.schema(), filters)
     }
 
-    /// Opens a reader over one row group, decoding only `roots` (sorted root column indices).
+    /// Opens a reader over one row group, decoding only `roots` (sorted root column indices)
+    /// and, when given, only the rows chosen by `selection` (other rows are skipped).
     /// Batch columns appear in the order of `roots`.
-    pub fn open_row_group<P: AsRef<Path>>(&self, path: P, row_group: usize, roots: &[usize]) -> Result<ParquetRecordBatchReader, String> {
+    pub fn open_row_group<P: AsRef<Path>>(
+        &self,
+        path: P,
+        row_group: usize,
+        roots: &[usize],
+        selection: Option<RowSelection>,
+    ) -> Result<ParquetRecordBatchReader, String> {
         let file = File::open(&path).map_err(|e| format!("Failed to open parquet file: {}", e))?;
         let builder = ParquetRecordBatchReaderBuilder::new_with_metadata(file, self.metadata.clone());
         let mask = ProjectionMask::roots(builder.parquet_schema(), roots.iter().copied());
         let rows = self.row_group_offsets[row_group + 1] - self.row_group_offsets[row_group];
-        builder
+        let mut builder = builder
             .with_projection(mask)
             .with_row_groups(vec![row_group])
-            .with_batch_size(decode_batch_rows(rows, roots.len()))
+            .with_batch_size(decode_batch_rows(rows, roots.len()));
+        if let Some(selection) = selection {
+            builder = builder
+                .with_row_selection(selection)
+                .with_row_selection_policy(RowSelectionPolicy::Selectors);
+        }
+        builder
             .build()
             .map_err(|e| format!("Failed to build record batch reader: {}", e))
     }

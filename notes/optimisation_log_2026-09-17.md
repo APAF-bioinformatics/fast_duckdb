@@ -24,6 +24,7 @@ under varying load, so compare rows within a table rather than across sessions.
 | Reads decoded in 65,536-row batches, dictionary strings reused per batch | — | 2M numeric rows: +123–130 MB peak (was +180 MB) |
 | Cardinality estimate skipped when a dictionary cannot overflow; sample counted by sorting (no SipHash) | Profile of 12,000 small writes (hashing ~13%) | 5k-row write: 502 µs (was 662 µs) |
 | Single-worker reads run inline on the calling thread (no pool wake-up) | Profile of 30,000 small reads (pool dispatch + spin) | 5k-row read: 158 µs (was 218 µs); 200 × write+read: 0.185 s vs DuckDB 0.512 s |
+| Two-phase filtered reads: filter columns first, then output columns with a row selection (long runs) or a mask (scattered rows), sharing the unfiltered decoder | `formal/Vetting/LateMaterialization.lean` | 1% filter on 50k × 200 cols: 0.009 s (was 0.024 s; DuckDB 0.038 s); 5% id range: 0.004 s (was 0.007 s); no longer holds all decoded batches |
 | Decode batches capped at 250,000 cells | `formal/Vetting/DecodeBudget.lean` | 50k × 200 columns: +142 MB first read (was +186 MB), +335 MB peak over repeats (was +436 MB) |
 
 ## Tried and rejected
@@ -33,6 +34,7 @@ under varying load, so compare rows within a table rather than across sessions.
 | Parallel positional file output (`pwrite` from pool threads) | 57% of write time was sequential `write(2)`; Amdahl bound 1.7–2.1× | Correctness proved (`ParallelWrite.lean`), but no speed-up: under throttled I/O the machine's write throughput was the bound, and with fast I/O concurrent `pwrite` to one file was slower (0.022–0.029 s vs 0.013 s sequential) |
 | mimalloc as the Rust global allocator | `madvise`/page-zeroing was ~19% of write CPU | Writes 20% faster, but read/loop RSS rose sharply and R aborted in the test suite |
 | Skipping compression for incompressible float columns | snappy was ~15% of write CPU | Not built: at most ~15% gain, below the "substantial" bar |
+| Always skipping unselected rows (row selections) | Avoid decoding filtered-out values | Fragmented selections were ~4x slower: compressed pages are decompressed anyway; kept only for long runs |
 | Lazy numeric (ALTREP) columns | Avoid the copy into R vectors | Not built: most R code requests the data pointer immediately, forcing the copy anyway |
 
 ## Remaining limits

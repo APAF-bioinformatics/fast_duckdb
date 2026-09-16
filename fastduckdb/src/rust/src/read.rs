@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use arrow::compute::{cast, filter_record_batch};
+use arrow::compute::{cast, concat, filter_record_batch};
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Date32Type, Float64Type, Int32Type, TimestampMicrosecondType};
 use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, StringArray};
@@ -13,7 +13,7 @@ use arrow_schema::{DataType, Field, TimeUnit};
 use extendr_api::prelude::*;
 use extendr_ffi as ffi;
 use fast_duckdb_engine::pool::{run_parallel, Handoff, ProducerGuard};
-use fast_duckdb_engine::reader::{plan_parquet_read, ParquetReadPlan};
+use fast_duckdb_engine::reader::{plan_parquet_read, ParquetReadPlan, RowSelection};
 use fast_duckdb_engine::writer::threads_for_cells;
 
 use crate::lazy_strings::{make_lazy_strings, Chunks};
@@ -290,41 +290,71 @@ fn file_offsets(plans: &[ParquetReadPlan]) -> (Vec<usize>, usize) {
     (offsets, total)
 }
 
-/// Reads one or more Parquet files (same columns) into a single R data.frame. Numeric
-/// columns are filled by worker threads; dictionary strings and factors are converted on
-/// the main thread; plain string columns become lazy ALTREP vectors when `lazy_strings` is set.
-pub fn read_parquet(paths: &[String], col_filter: Option<&[String]>, n_threads: usize, lazy_strings: bool) -> Result<Robj> {
-    let plans = plan_files(paths, col_filter)?;
-    let (starts, n) = file_offsets(&plans);
-    if n > i32::MAX as usize {
-        return Err(Error::Other(format!("Data has {} rows; at most {} are supported", n, i32::MAX)));
-    }
-    let first = &plans[0];
-    let kinds = first
-        .fields
-        .iter()
-        .zip(&first.dictionary_hinted)
-        .map(|(f, &h)| column_kind(f, h, lazy_strings))
-        .collect::<Result<Vec<_>>>()?;
+/// How a row group's rows are chosen.
+enum Rows {
+    All,
+    /// Long runs of kept rows: the decoder skips unselected rows.
+    Selection(RowSelection),
+    /// Scattered kept rows: decode everything, then keep rows where the mask is true.
+    Mask(BooleanArray),
+}
 
-    let (vectors, ptrs) = alloc_output(&kinds, n);
+/// One row group to decode: its file, index, first output row, and which rows to keep.
+struct Unit {
+    file: usize,
+    row_group: usize,
+    offset: usize,
+    rows: Rows,
+}
+
+/// Decodes `units` into the first `n_out` planned columns of each file (`n` rows in total).
+/// Numeric columns are filled by worker threads; dictionary strings and factors are converted
+/// on the calling (R) thread; plain string columns become lazy ALTREP vectors when requested.
+#[allow(clippy::too_many_arguments)]
+fn decode_units(
+    paths: &[String],
+    plans: &[ParquetReadPlan],
+    units: &[Unit],
+    kinds: &[Kind],
+    names: &[String],
+    n: usize,
+    input_rows: usize,
+    n_threads: usize,
+) -> Result<Robj> {
+    if n > i32::MAX as usize {
+        return Err(Error::Other(format!("Result has {} rows; at most {} are supported", n, i32::MAX)));
+    }
+    let n_out = kinds.len();
+    let first = &plans[0];
+    let (vectors, ptrs) = alloc_output(kinds, n);
     let na_real = f64::na();
 
-    // Jobs are (file, row group, column group): columns are split into groups so that
-    // files with few row groups still decode in parallel.
-    let total_rg: usize = plans.iter().map(|p| p.num_row_groups()).sum();
-    let n_cols = first.selected_roots.len();
-    let threads = threads_for_cells(n_threads, n.saturating_mul(n_cols));
-    let n_groups = threads.div_ceil(total_rg.max(1)).clamp(1, n_cols.max(1));
-    // Per file: the root columns of each group, and (requested column, batch position) pairs.
-    let groups: Vec<Vec<Vec<usize>>> = plans
+    // Per file: the sorted root columns needed for the output.
+    let out_roots: Vec<Vec<usize>> = plans
         .iter()
         .map(|plan| {
+            let mut roots = plan.requested_roots[..n_out].to_vec();
+            roots.sort_unstable();
+            roots.dedup();
+            roots
+        })
+        .collect();
+
+    // Jobs are (unit, column group): columns are split into groups so that inputs with few
+    // row groups still decode in parallel.
+    let n_cols = out_roots[0].len();
+    // Decoding cost follows the rows read, not the rows kept.
+    let threads = threads_for_cells(n_threads, input_rows.saturating_mul(n_cols));
+    let n_groups = threads.div_ceil(units.len().max(1)).clamp(1, n_cols.max(1));
+    let groups: Vec<Vec<Vec<usize>>> = out_roots
+        .iter()
+        .map(|roots| {
             (0..n_groups)
-                .map(|g| plan.selected_roots.iter().copied().enumerate().filter(|(i, _)| i % n_groups == g).map(|(_, r)| r).collect())
+                .map(|g| roots.iter().copied().enumerate().filter(|(i, _)| i % n_groups == g).map(|(_, r)| r).collect())
                 .collect()
         })
         .collect();
+    // Per file and group: (output column, position in that group's batch).
     let group_cols: Vec<Vec<Vec<(usize, usize)>>> = plans
         .iter()
         .zip(&groups)
@@ -332,7 +362,7 @@ pub fn read_parquet(paths: &[String], col_filter: Option<&[String]>, n_threads: 
             file_groups
                 .iter()
                 .map(|g| {
-                    plan.requested_roots
+                    plan.requested_roots[..n_out]
                         .iter()
                         .enumerate()
                         .filter_map(|(c, r)| g.binary_search(r).ok().map(|pos| (c, pos)))
@@ -341,16 +371,15 @@ pub fn read_parquet(paths: &[String], col_filter: Option<&[String]>, n_threads: 
                 .collect()
         })
         .collect();
-    let jobs: Vec<(usize, usize, usize)> = plans
-        .iter()
-        .enumerate()
-        .flat_map(|(f, plan)| (0..plan.num_row_groups()).flat_map(move |rg| (0..n_groups).map(move |g| (f, rg, g))))
+    let groups_ref = &groups;
+    let jobs: Vec<(usize, usize)> = (0..units.len())
+        .flat_map(|u| (0..n_groups).filter(move |&g| !groups_ref[units[u].file][g].is_empty()).map(move |g| (u, g)))
         .collect();
     let workers = threads.min(jobs.len());
     let next = AtomicUsize::new(0);
     let abort = AtomicBool::new(false);
     let first_error: Mutex<Option<String>> = Mutex::new(None);
-    let mut levels: Vec<Levels> = first.fields.iter().map(|f| Levels::from_field(f)).collect();
+    let mut levels: Vec<Levels> = first.fields[..n_out].iter().map(|f| Levels::from_field(f)).collect();
     let mut main_error: Option<Error> = None;
     let lazy_chunks: Mutex<Vec<(usize, usize, StringArray)>> = Mutex::new(Vec::new());
 
@@ -366,13 +395,28 @@ pub fn read_parquet(paths: &[String], col_filter: Option<&[String]>, n_threads: 
                 if j >= jobs.len() || abort.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                let (f, rg, g) = jobs[j];
-                let plan = &plans[f];
-                let mut offset = starts[f] + plan.row_group_offsets[rg];
-                for batch in plan.open_row_group(&paths[f], rg, &groups[f][g])? {
+                let (u, g) = jobs[j];
+                let unit = &units[u];
+                let plan = &plans[unit.file];
+                let mut offset = unit.offset;
+                let mut position = 0usize;
+                let selection = match &unit.rows {
+                    Rows::Selection(sel) => Some(sel.clone()),
+                    _ => None,
+                };
+                let reader = plan.open_row_group(&paths[unit.file], unit.row_group, &groups[unit.file][g], selection)?;
+                for batch in reader {
                     let batch = batch.map_err(|e| format!("Error reading record batch: {}", e))?;
+                    let batch = match &unit.rows {
+                        Rows::Mask(mask) => {
+                            let part = mask.slice(position, batch.num_rows());
+                            position += batch.num_rows();
+                            filter_record_batch(&batch, &part).map_err(|e| format!("Filter error: {}", e))?
+                        }
+                        _ => batch,
+                    };
                     let mut strings = Vec::new();
-                    for &(c, pos) in &group_cols[f][g] {
+                    for &(c, pos) in &group_cols[unit.file][g] {
                         if matches!(kinds[c], Kind::LazyCharacter) {
                             let arr = cast(batch.column(pos), &DataType::Utf8).map_err(|e| format!("Cast error: {}", e))?;
                             lazy_chunks.lock().unwrap().push((c, offset, arr.as_string::<i32>().clone()));
@@ -421,9 +465,38 @@ pub fn read_parquet(paths: &[String], col_filter: Option<&[String]>, n_threads: 
     if let Some(e) = first_error.into_inner().unwrap() {
         return Err(Error::Other(format!("Parquet read error: {}", e)));
     }
+    finish_frame(vectors, kinds, levels, lazy_chunks.into_inner().unwrap(), names, n)
+}
 
-    let names: Vec<String> = first.fields.iter().map(|f| f.name().clone()).collect();
-    finish_frame(vectors, &kinds, levels, lazy_chunks.into_inner().unwrap(), &names, n)
+fn output_kinds(plan: &ParquetReadPlan, n_out: usize, lazy_strings: bool) -> Result<Vec<Kind>> {
+    plan.fields[..n_out]
+        .iter()
+        .zip(&plan.dictionary_hinted)
+        .map(|(f, &h)| column_kind(f, h, lazy_strings))
+        .collect()
+}
+
+/// Reads one or more Parquet files (same columns) into a single R data.frame.
+pub fn read_parquet(paths: &[String], col_filter: Option<&[String]>, n_threads: usize, lazy_strings: bool) -> Result<Robj> {
+    let plans = plan_files(paths, col_filter)?;
+    let (starts, n) = file_offsets(&plans);
+    let n_out = plans[0].fields.len();
+    let kinds = output_kinds(&plans[0], n_out, lazy_strings)?;
+    let units: Vec<Unit> = plans
+        .iter()
+        .enumerate()
+        .flat_map(|(f, plan)| {
+            let start = starts[f];
+            (0..plan.num_row_groups()).map(move |rg| Unit {
+                file: f,
+                row_group: rg,
+                offset: start + plan.row_group_offsets[rg],
+                rows: Rows::All,
+            })
+        })
+        .collect();
+    let names: Vec<String> = plans[0].fields.iter().map(|f| f.name().clone()).collect();
+    decode_units(paths, &plans, &units, &kinds, &names, n, n, n_threads)
 }
 
 fn is_string(k: &Kind) -> bool {
@@ -504,6 +577,11 @@ fn finish_frame(
     Ok(df)
 }
 
+/// A row selection with at most this many runs (or one run per `ROWS_PER_SELECTION_RUN`
+/// rows) is applied by skipping; more fragmented selections decode then filter.
+const MAX_SELECTION_RUNS: usize = 16;
+const ROWS_PER_SELECTION_RUN: usize = 16_384;
+
 /// Keeps rows where every filter column is non-missing, not NaN and within its range.
 fn filter_mask(batch: &RecordBatch, filters: &[(usize, f64, f64)]) -> std::result::Result<BooleanArray, String> {
     let n = batch.num_rows();
@@ -512,13 +590,17 @@ fn filter_mask(batch: &RecordBatch, filters: &[(usize, f64, f64)]) -> std::resul
         let col = batch.column(pos);
         // Dates compare as day counts, matching R's numeric value of a Date.
         let col = match col.data_type() {
-            DataType::Date32 | DataType::Date64 => cast(&cast(col, &DataType::Date32).and_then(|d| cast(&d, &DataType::Int32)).map_err(|e| format!("Cast error: {}", e))?, &DataType::Float64),
+            DataType::Date32 | DataType::Date64 => cast(
+                &cast(col, &DataType::Date32)
+                    .and_then(|d| cast(&d, &DataType::Int32))
+                    .map_err(|e| format!("Cast error: {}", e))?,
+                &DataType::Float64,
+            ),
             _ => cast(col, &DataType::Float64),
         };
         let values = col.map_err(|e| format!("Cast error: {}", e))?;
         let values = values.as_primitive::<Float64Type>();
-        let raw = values.values();
-        keep.iter_mut().zip(raw.iter()).for_each(|(k, &v)| *k = *k && v >= lo && v <= hi);
+        keep.iter_mut().zip(values.values().iter()).for_each(|(k, &v)| *k = *k && v >= lo && v <= hi);
         if let Some(nulls) = values.nulls() {
             keep.iter_mut().zip(nulls.iter()).for_each(|(k, valid)| *k = *k && valid);
         }
@@ -527,9 +609,12 @@ fn filter_mask(batch: &RecordBatch, filters: &[(usize, f64, f64)]) -> std::resul
 }
 
 /// Reads only rows where each named numeric column lies within `[lo, hi]` (inclusive;
-/// missing and NaN values are dropped), across one or more files. Row groups whose
-/// statistics rule out a match are skipped without decoding, and rows are filtered
-/// before anything is created in R.
+/// missing and NaN values are dropped), across one or more files.
+///
+/// Phase A decodes just the filter columns of each row group that survives statistics
+/// pruning and turns the result into a row selection. Phase B decodes the output columns
+/// with that selection, so unselected rows are skipped rather than materialised
+/// (see `formal/Vetting/LateMaterialization.lean`).
 pub fn read_parquet_filtered(
     paths: &[String],
     col_filter: Option<&[String]>,
@@ -537,7 +622,7 @@ pub fn read_parquet_filtered(
     n_threads: usize,
     lazy_strings: bool,
 ) -> Result<Robj> {
-    // Decode the requested columns plus any filter columns that were not requested.
+    // Plan the requested columns plus any filter columns that were not requested.
     let base = plan_parquet_read(&paths[0], None).map_err(err("Parquet read error"))?;
     let all_names: Vec<String> = base.fields.iter().map(|f| f.name().clone()).collect();
     let out_names: Vec<String> = col_filter.map(|c| c.to_vec()).unwrap_or_else(|| all_names.clone());
@@ -555,149 +640,112 @@ pub fn read_parquet_filtered(
         plan_files(paths, None)?;
     }
     let plans = plan_files(paths, Some(&decode_names))?;
-    let first = &plans[0];
     let n_out = out_names.len();
-    let kinds = first.fields[..n_out]
-        .iter()
-        .zip(&first.dictionary_hinted)
-        .map(|(f, &h)| column_kind(f, h, lazy_strings))
-        .collect::<Result<Vec<_>>>()?;
+    let kinds = output_kinds(&plans[0], n_out, lazy_strings)?;
 
-    // Filter columns: per file, position within a decoded batch and root for pruning.
     let filter_cols: Vec<usize> = filters
         .iter()
         .map(|(name, _, _)| decode_names.iter().position(|d| d == name).unwrap())
         .collect();
     for (&c, (name, _, _)) in filter_cols.iter().zip(filters) {
-        let dtype = base_type(first, c);
+        let dtype = base_type(&plans[0], c);
         if !dtype.is_numeric() && !matches!(dtype, DataType::Date32 | DataType::Date64) {
             return Err(Error::Other(format!("Filter column '{}' is {:?}, not numeric", name, dtype)));
         }
     }
-    let batch_filters: Vec<Vec<(usize, f64, f64)>> = plans
+    // Per file: sorted filter roots, and (batch position, lo, hi) within a filter-only batch.
+    let filter_roots: Vec<Vec<usize>> = plans
         .iter()
-        .map(|plan| filter_cols.iter().zip(filters).map(|(&c, (_, lo, hi))| (plan.batch_indices[c], *lo, *hi)).collect())
+        .map(|plan| {
+            let mut roots: Vec<usize> = filter_cols.iter().map(|&c| plan.requested_roots[c]).collect();
+            roots.sort_unstable();
+            roots.dedup();
+            roots
+        })
         .collect();
-    let kept: Vec<(usize, usize)> = plans
+    let mask_specs: Vec<Vec<(usize, f64, f64)>> = plans
+        .iter()
+        .zip(&filter_roots)
+        .map(|(plan, roots)| {
+            filter_cols
+                .iter()
+                .zip(filters)
+                .map(|(&c, (_, lo, hi))| (roots.binary_search(&plan.requested_roots[c]).unwrap(), *lo, *hi))
+                .collect()
+        })
+        .collect();
+    let candidates: Vec<(usize, usize)> = plans
         .iter()
         .enumerate()
         .flat_map(|(f, plan)| {
-            let roots: Vec<(usize, f64, f64)> =
+            let ranges: Vec<(usize, f64, f64)> =
                 filter_cols.iter().zip(filters).map(|(&c, (_, lo, hi))| (plan.requested_roots[c], *lo, *hi)).collect();
-            plan.prune_row_groups(&roots).into_iter().map(move |rg| (f, rg))
+            plan.prune_row_groups(&ranges).into_iter().map(move |rg| (f, rg))
         })
         .collect();
 
-    // Phase 1: decode surviving row groups and filter their rows, in parallel.
-    let threads = n_threads.clamp(1, kept.len().max(1));
-    let filtered: Vec<Mutex<Vec<RecordBatch>>> = kept.iter().map(|_| Mutex::new(Vec::new())).collect();
+    // Phase A: row selections from the filter columns, in parallel.
+    let selections: Vec<Mutex<Option<(Rows, usize)>>> = candidates.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     let first_error: Mutex<Option<String>> = Mutex::new(None);
-    let decode = || loop {
+    let select = || loop {
         let j = next.fetch_add(1, Ordering::Relaxed);
-        if j >= kept.len() || first_error.lock().unwrap().is_some() {
+        if j >= candidates.len() || first_error.lock().unwrap().is_some() {
             break;
         }
-        let run = || -> std::result::Result<Vec<RecordBatch>, String> {
-            let mut out = Vec::new();
-            let (f, rg) = kept[j];
-            let plan = &plans[f];
-            for batch in plan.open_row_group(&paths[f], rg, &plan.selected_roots)? {
+        let (f, rg) = candidates[j];
+        let run = || -> std::result::Result<(Rows, usize), String> {
+            let mut masks = Vec::new();
+            for batch in plans[f].open_row_group(&paths[f], rg, &filter_roots[f], None)? {
                 let batch = batch.map_err(|e| format!("Error reading record batch: {}", e))?;
-                let mask = filter_mask(&batch, &batch_filters[f])?;
-                let rows = filter_record_batch(&batch, &mask).map_err(|e| format!("Filter error: {}", e))?;
-                if rows.num_rows() > 0 {
-                    out.push(rows);
-                }
+                masks.push(filter_mask(&batch, &mask_specs[f])?);
             }
-            Ok(out)
+            let count = masks.iter().map(|m| m.true_count()).sum();
+            let total: usize = masks.iter().map(|m| m.len()).sum();
+            if count == total {
+                return Ok((Rows::All, count));
+            }
+            // Skipping pays off only for long runs: compressed pages are decoded either way.
+            let selection = RowSelection::from_filters(&masks);
+            let runs = selection.iter().count();
+            if runs <= MAX_SELECTION_RUNS.max(total / ROWS_PER_SELECTION_RUN) {
+                Ok((Rows::Selection(selection), count))
+            } else {
+                let refs: Vec<&dyn Array> = masks.iter().map(|m| m as &dyn Array).collect();
+                let mask = concat(&refs).map_err(|e| format!("Concat error: {}", e))?;
+                Ok((Rows::Mask(mask.as_boolean().clone()), count))
+            }
         };
         match run() {
-            Ok(batches) => *filtered[j].lock().unwrap() = batches,
+            Ok(selected) => *selections[j].lock().unwrap() = Some(selected),
             Err(e) => {
                 first_error.lock().unwrap().get_or_insert(e);
             }
         }
     };
+    let threads = n_threads.clamp(1, candidates.len().max(1));
     if threads <= 1 {
-        decode();
+        select();
     } else {
-        run_parallel(threads, &decode, || ());
+        run_parallel(threads, &select, || ());
     }
     if let Some(e) = first_error.into_inner().unwrap() {
         return Err(Error::Other(format!("Parquet read error: {}", e)));
     }
-    let batches: Vec<(usize, RecordBatch)> = filtered
-        .into_iter()
-        .zip(&kept)
-        .flat_map(|(m, &(f, _))| m.into_inner().unwrap().into_iter().map(move |b| (f, b)))
-        .collect();
-    let offsets: Vec<usize> = batches
-        .iter()
-        .scan(0usize, |acc, (_, b)| {
-            let start = *acc;
-            *acc += b.num_rows();
-            Some(start)
-        })
-        .collect();
-    let n = batches.iter().map(|(_, b)| b.num_rows()).sum::<usize>();
-    if n > i32::MAX as usize {
-        return Err(Error::Other(format!("Result has {} rows; at most {} are supported", n, i32::MAX)));
-    }
 
-    // Phase 2: numeric columns filled by workers, strings on this thread.
-    let (vectors, ptrs) = alloc_output(&kinds, n);
-    let na_real = f64::na();
-    let mut levels: Vec<Levels> = first.fields[..n_out].iter().map(|f| Levels::from_field(f)).collect();
-    let mut lazy_chunks = Vec::new();
-    let next = AtomicUsize::new(0);
-    let fill_error: Mutex<Option<String>> = Mutex::new(None);
-    let fill = || loop {
-        let b = next.fetch_add(1, Ordering::Relaxed);
-        if b >= batches.len() {
-            break;
-        }
-        for (c, kind) in kinds.iter().enumerate() {
-            if !is_string(kind) {
-                let (f, batch) = &batches[b];
-                if let Err(e) = fill_numeric(kind, batch.column(plans[*f].batch_indices[c]), ptrs[c], offsets[b], na_real) {
-                    fill_error.lock().unwrap().get_or_insert(e);
-                }
+    // Phase B: decode the output columns of surviving row groups at their result offsets.
+    let mut units = Vec::new();
+    let mut n = 0usize;
+    let mut input_rows = 0usize;
+    for ((f, rg), selected) in candidates.into_iter().zip(selections) {
+        if let Some((rows, count)) = selected.into_inner().unwrap() {
+            if count > 0 {
+                let offsets = &plans[f].row_group_offsets;
+                input_rows += offsets[rg + 1] - offsets[rg];
+                units.push(Unit { file: f, row_group: rg, offset: n, rows });
+                n += count;
             }
         }
-    };
-    let mut main_error: Option<Error> = None;
-    let fill_workers = threads.min(batches.len());
-    let mut convert = || {
-        for (b, (f, batch)) in batches.iter().enumerate() {
-            for (c, kind) in kinds.iter().enumerate() {
-                let arr = batch.column(plans[*f].batch_indices[c]);
-                let result = match kind {
-                    Kind::LazyCharacter => cast(arr, &DataType::Utf8)
-                        .map(|a| lazy_chunks.push((c, offsets[b], a.as_string::<i32>().clone())))
-                        .map_err(err("Cast error")),
-                    k if is_string(k) => fill_strings(k, arr, &vectors[c], offsets[b], &mut levels[c]),
-                    _ => Ok(()),
-                };
-                if let Err(e) = result {
-                    main_error.get_or_insert(e);
-                }
-            }
-        }
-    };
-    if fill_workers <= 1 {
-        fill();
-        convert();
-    } else {
-        run_parallel(fill_workers, &fill, convert);
     }
-    if let Some(e) = main_error {
-        return Err(e);
-    }
-    if let Some(e) = fill_error.into_inner().unwrap() {
-        return Err(Error::Other(format!("Parquet read error: {}", e)));
-    }
-    finish_frame(vectors, &kinds, levels, lazy_chunks, &out_names, n)
+    decode_units(paths, &plans, &units, &kinds, &out_names, n, input_rows, n_threads)
 }
-
-
