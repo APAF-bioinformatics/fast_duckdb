@@ -73,8 +73,9 @@ the process baseline.
 | 30 × write+read of 1M text rows | **4.9 s**, RSS 399 MB | 9.8 s, RSS 563 MB |
 | 200 × write+read of 5k rows | **0.25 s** | 0.50 s |
 | Read → `df[rows, ]` → write, 1M text rows | **0.060 s** (eager strings 0.203 s) | 0.255 s |
-| 5% id range of 2M rows via `filter` | **0.007 s** (read-then-filter 0.048 s) | 0.008 s (SQL `WHERE`) |
-| Half of 1M text rows via `filter` | **0.038 s** (read-then-filter 0.169 s) | 0.067 s (SQL `WHERE`) |
+| 5% id range of 2M rows via `filter` | **0.004 s** (read-then-filter 0.048 s) | 0.011 s (SQL `WHERE`) |
+| 1% filter on 50k rows × 200 cols | **0.009 s** | 0.038 s (SQL `WHERE`) |
+| Half of 1M text rows via `filter` | **0.037 s** (read-then-filter 0.169 s) | 0.067 s (SQL `WHERE`) |
 | 10 files × 100k rows | **0.024 s** lazy / 0.081 s eager (`lapply`+`rbind` 0.311 s) | 0.165 s (glob) |
 | Stream-filter 10 files, keep half | **0.032 s**, peak 234 MB | — |
 
