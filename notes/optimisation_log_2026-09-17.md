@@ -37,6 +37,17 @@ under varying load, so compare rows within a table rather than across sessions.
 | Always skipping unselected rows (row selections) | Avoid decoding filtered-out values | Fragmented selections were ~4x slower: compressed pages are decompressed anyway; kept only for long runs |
 | Lazy numeric (ALTREP) columns | Avoid the copy into R vectors | Not built: most R code requests the data pointer immediately, forcing the copy anyway |
 
+## Robustness fixes found by randomised testing (`scripts/fuzz_roundtrip.R`)
+
+- All-missing factor columns gained a spurious `""` level (a placeholder dictionary entry);
+  only dictionary values referenced by non-missing rows now become levels.
+- All-missing string columns can arrive with an empty dictionary, which made Arrow's key
+  normalisation panic on the R thread; that panic then deadlocked the worker pool (a worker was
+  blocked on the full hand-off queue). Empty dictionaries are now filled with `NA` directly, and
+  the queue is closed whenever the consumer exits, including by unwinding.
+- An earlier per-column dictionary cache keyed on a freed array's address returned stale
+  strings; it now holds the array itself.
+
 ## Remaining limits
 
 - **Full string materialisation** (e.g. `nchar()` over 1M unique strings, 0.127 s) is bound by

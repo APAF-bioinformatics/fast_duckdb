@@ -12,7 +12,7 @@ use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field, TimeUnit};
 use extendr_api::prelude::*;
 use extendr_ffi as ffi;
-use fast_duckdb_engine::pool::{run_parallel, Handoff, ProducerGuard};
+use fast_duckdb_engine::pool::{run_parallel, CloseGuard, Handoff, ProducerGuard};
 use fast_duckdb_engine::reader::{plan_parquet_read, ParquetReadPlan, RowSelection};
 use fast_duckdb_engine::writer::threads_for_cells;
 
@@ -186,6 +186,21 @@ impl Levels {
 /// Fills a string or factor column on the main thread (these need the R API).
 fn fill_strings(kind: &Kind, arr: &ArrayRef, dst: &Robj, offset: usize, levels: &mut Levels) -> Result<()> {
     let sexp = unsafe { dst.get() };
+    // An empty dictionary means every row is missing (and Arrow cannot normalise its keys).
+    if let DataType::Dictionary(_, _) = arr.data_type() {
+        if arr.as_any_dictionary().values().is_empty() {
+            match kind {
+                Kind::Factor => {
+                    let out = unsafe { std::slice::from_raw_parts_mut(ffi::INTEGER(sexp).add(offset), arr.len()) };
+                    out.fill(i32::MIN);
+                }
+                _ => (0..arr.len()).for_each(|i| unsafe {
+                    ffi::SET_STRING_ELT(sexp, (offset + i) as ffi::R_xlen_t, ffi::R_NaString);
+                }),
+            }
+            return Ok(());
+        }
+    }
     match (kind, arr.data_type()) {
         (Kind::Character, DataType::Dictionary(_, _)) => {
             let dict = arr.as_any_dictionary();
@@ -215,17 +230,25 @@ fn fill_strings(kind: &Kind, arr: &ArrayRef, dst: &Robj, offset: usize, levels: 
             let dict = arr.as_any_dictionary();
             let values = cast(dict.values(), &DataType::Utf8).map_err(err("Cast error"))?;
             let values = values.as_string::<i32>();
-            let codes: Vec<i32> = (0..values.len())
-                .map(|i| {
-                    if values.is_null(i) {
-                        return i32::MIN;
-                    }
-                    levels.code(values.value(i))
-                })
-                .collect();
             let keys = dict.normalized_keys();
+            // Only dictionary values referenced by a non-missing row become levels
+            // (an all-missing column can still carry a placeholder dictionary entry).
+            let mut codes: Vec<Option<i32>> = vec![None; values.len()];
             let out = unsafe { std::slice::from_raw_parts_mut(ffi::INTEGER(sexp).add(offset), arr.len()) };
-            out.iter_mut().enumerate().for_each(|(i, o)| *o = if arr.is_null(i) { i32::MIN } else { codes[keys[i]] });
+            for (i, o) in out.iter_mut().enumerate() {
+                *o = if arr.is_null(i) {
+                    i32::MIN
+                } else {
+                    let k = keys[i];
+                    *codes[k].get_or_insert_with(|| {
+                        if values.is_null(k) {
+                            i32::MIN
+                        } else {
+                            levels.code(values.value(k))
+                        }
+                    })
+                };
+            }
         }
         _ => unreachable!(),
     }
@@ -441,6 +464,7 @@ fn decode_units(
 
     // Workers decode; this (R main) thread converts strings, which needs the R API.
     let mut convert = || {
+        let _close = CloseGuard(&queue);
         while let Some((offset, arrays)) = queue.recv() {
             for (c, arr) in &arrays {
                 if let Err(e) = fill_strings(&kinds[*c], arr, &vectors[*c], offset, &mut levels[*c]) {

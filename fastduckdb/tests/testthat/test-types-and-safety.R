@@ -418,3 +418,26 @@ test_that("Parallel stream filter keeps input order, ranges, and pruning", {
   expect_equal(nrow(read_parquet_fast(out)), 0L)
   expect_error(stream_parquet_filter_fast(files, out, "id", 5, max_val = 1), "no smaller")
 })
+
+test_that("All-missing factor columns keep exactly their levels", {
+  f <- tempfile(fileext = ".parquet")
+  on.exit(unlink(f), add = TRUE)
+  df <- data.frame(
+    all_na = factor(c(NA, NA), levels = c("hi", "lo")),
+    some_na = factor(c("lo", NA), levels = c("hi", "lo", "unused"))
+  )
+  write_parquet_fast(df, f)
+  expect_identical(read_parquet_fast(f), df)
+})
+
+test_that("All-missing string columns read back (dictionary with no values)", {
+  f <- tempfile(fileext = ".parquet")
+  on.exit(unlink(f), add = TRUE)
+  df <- data.frame(s = rep(NA_character_, 5000), g = factor(rep(NA, 5000), levels = "a"), x = 1:5000)
+  write_parquet_fast(df, f, row_group_size = 1000L)
+  expect_identical(read_parquet_fast(f, lazy_strings = FALSE), df)
+  expect_identical(read_parquet_fast(f), df)
+  expect_identical(read_parquet_fast(f, filter = list(x = c(10, 20))), {
+    k <- df[10:20, ]; rownames(k) <- NULL; k
+  })
+})

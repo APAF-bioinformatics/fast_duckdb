@@ -126,6 +126,16 @@ impl<T> Handoff<T> {
     }
 }
 
+/// Calls [`Handoff::close`] when dropped, so producers are released even if the consumer
+/// unwinds (otherwise a producer blocked on a full queue would never finish).
+pub struct CloseGuard<'a, T>(pub &'a Handoff<T>);
+
+impl<T> Drop for CloseGuard<'_, T> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 /// Calls [`Handoff::producer_done`] when dropped, including during unwinding.
 pub struct ProducerGuard<'a, T>(pub &'a Handoff<T>);
 
@@ -160,6 +170,23 @@ mod tests {
         let mut want: Vec<usize> = (0..4).flat_map(|id| (0..100).map(move |i| id * 1000 + i)).collect();
         want.sort_unstable();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn consumer_panic_does_not_deadlock() {
+        let queue = Handoff::new(1, 2);
+        let task = || {
+            let _done = ProducerGuard(&queue);
+            let _ = (0..1000).try_for_each(|i| queue.send(i));
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_parallel(2, &task, || {
+                let _close = CloseGuard(&queue);
+                let _ = queue.recv();
+                panic!("consumer failed");
+            })
+        }));
+        assert!(result.is_err());
     }
 
     #[test]
