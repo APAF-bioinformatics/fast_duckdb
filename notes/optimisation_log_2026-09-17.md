@@ -22,6 +22,7 @@ under varying load, so compare rows within a table rather than across sessions.
 | Encoder input in 65,536-row slices | Partition theorems | Writing 1M text rows: +91 MB peak (was +162 MB; DuckDB +107 MB) |
 | Windowed parallel stream filter with ranges and pruning | `formal/Vetting/WindowedStream.lean` | 10 files, half kept: 0.029–0.032 s (was 0.101 s single-threaded) |
 | Reads decoded in 65,536-row batches, dictionary strings reused per batch | — | 2M numeric rows: +123–130 MB peak (was +180 MB) |
+| Decode batches capped at 250,000 cells | `formal/Vetting/DecodeBudget.lean` | 50k × 200 columns: +142 MB first read (was +186 MB), +335 MB peak over repeats (was +436 MB) |
 
 ## Tried and rejected
 

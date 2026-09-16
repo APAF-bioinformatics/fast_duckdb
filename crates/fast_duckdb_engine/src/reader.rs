@@ -17,6 +17,15 @@ use parquet::file::statistics::Statistics;
 /// Rows decoded per Arrow batch; large batches keep per-batch overhead low.
 pub const DEFAULT_BATCH_SIZE: usize = 65_536;
 
+/// Upper bound on cells (rows x columns) per decoded batch, so each worker's transient
+/// memory does not grow with table width (see `formal/Vetting/DecodeBudget.lean`).
+pub const DECODE_BATCH_CELLS: usize = 250_000;
+
+/// Batch rows for decoding `columns` columns of a `rows`-row group within the cell budget.
+pub fn decode_batch_rows(rows: usize, columns: usize) -> usize {
+    rows.min(DEFAULT_BATCH_SIZE).min(DECODE_BATCH_CELLS / columns.max(1)).max(1)
+}
+
 /// Strongly-typed columnar vector representation with null support.
 #[derive(Debug, Clone)]
 pub enum ColumnVector {
@@ -152,7 +161,7 @@ impl ParquetReadPlan {
         builder
             .with_projection(mask)
             .with_row_groups(vec![row_group])
-            .with_batch_size(rows.clamp(1, DEFAULT_BATCH_SIZE))
+            .with_batch_size(decode_batch_rows(rows, roots.len()))
             .build()
             .map_err(|e| format!("Failed to build record batch reader: {}", e))
     }

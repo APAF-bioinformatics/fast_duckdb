@@ -19,7 +19,7 @@ use arrow_schema::{DataType, Schema, SchemaRef};
 use parquet::arrow::arrow_reader::{ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
 
 use crate::pool::run_parallel;
-use crate::reader::{prune_row_groups, DEFAULT_BATCH_SIZE};
+use crate::reader::{decode_batch_rows, prune_row_groups, DEFAULT_BATCH_SIZE};
 use crate::writer::{parse_compression, ParallelParquetWriter, ParallelWriteOptions};
 
 /// For each column of `target`, the index of the same-named column in `file_schema`.
@@ -180,7 +180,7 @@ pub fn stream_parquet_filter_range<P: AsRef<Path>>(
                 let file = File::open(input.path).map_err(|e| format!("Failed to open input file '{}': {}", input.path, e))?;
                 let reader = ParquetRecordBatchReaderBuilder::new_with_metadata(file, input.metadata.clone())
                     .with_row_groups(vec![rg])
-                    .with_batch_size(DEFAULT_BATCH_SIZE)
+                    .with_batch_size(decode_batch_rows(DEFAULT_BATCH_SIZE, schema.fields().len()))
                     .build()
                     .map_err(|e| format!("Failed to build reader: {}", e))?;
                 let mut out = Vec::new();
