@@ -157,6 +157,9 @@ fn dictionary_chars(values: &ArrayRef) -> Result<Robj> {
 struct Levels {
     index: HashMap<String, i32>,
     names: Vec<String>,
+    /// Last dictionary converted to R strings (values array address, CHARSXPs), reused while
+    /// consecutive batches share the same dictionary.
+    dict_cache: Option<(usize, Robj)>,
 }
 
 impl Levels {
@@ -186,7 +189,15 @@ fn fill_strings(kind: &Kind, arr: &ArrayRef, dst: &Robj, offset: usize, levels: 
     match (kind, arr.data_type()) {
         (Kind::Character, DataType::Dictionary(_, _)) => {
             let dict = arr.as_any_dictionary();
-            let chars = dictionary_chars(dict.values())?;
+            let key = std::sync::Arc::as_ptr(dict.values()) as *const u8 as usize;
+            let chars = match &levels.dict_cache {
+                Some((k, chars)) if *k == key => chars.clone(),
+                _ => {
+                    let chars = dictionary_chars(dict.values())?;
+                    levels.dict_cache = Some((key, chars.clone()));
+                    chars
+                }
+            };
             let keys = dict.normalized_keys();
             (0..arr.len()).for_each(|i| unsafe {
                 let c = if arr.is_null(i) { ffi::R_NaString } else { ffi::STRING_ELT(chars.get(), keys[i] as ffi::R_xlen_t) };

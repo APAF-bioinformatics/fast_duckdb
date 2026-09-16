@@ -152,7 +152,7 @@ impl ParquetReadPlan {
         builder
             .with_projection(mask)
             .with_row_groups(vec![row_group])
-            .with_batch_size(rows.clamp(1, 1 << 20))
+            .with_batch_size(rows.clamp(1, DEFAULT_BATCH_SIZE))
             .build()
             .map_err(|e| format!("Failed to build record batch reader: {}", e))
     }
