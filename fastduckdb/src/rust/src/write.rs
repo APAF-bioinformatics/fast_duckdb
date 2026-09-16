@@ -138,19 +138,25 @@ where
         return false;
     }
     let step = n / take;
-    let mut counts: HashMap<u64, usize> = HashMap::new();
-    let mut bytes = 0usize;
-    for i in 0..take {
-        let (id, size) = key(i * step);
-        let count = counts.entry(id).or_insert(0);
-        if *count == 0 {
-            bytes += size;
+    // Count repeats by sorting the sampled identities (cheaper than hashing 4,096 keys).
+    let mut sample: Vec<(u64, usize)> = (0..take).map(|i| key(i * step)).collect();
+    sample.sort_unstable_by_key(|(id, _)| *id);
+    let (mut distinct, mut singles, mut doubles, mut bytes) = (0usize, 0usize, 0usize, 0usize);
+    let mut i = 0;
+    while i < sample.len() {
+        let mut j = i + 1;
+        while j < sample.len() && sample[j].0 == sample[i].0 {
+            j += 1;
         }
-        *count += 1;
+        distinct += 1;
+        bytes += sample[i].1;
+        match j - i {
+            1 => singles += 1,
+            2 => doubles += 1,
+            _ => {}
+        }
+        i = j;
     }
-    let distinct = counts.len();
-    let singles = counts.values().filter(|&&c| c == 1).count();
-    let doubles = counts.values().filter(|&&c| c == 2).count();
     let estimated = if doubles == 0 {
         if singles > 0 { n } else { distinct }
     } else {
@@ -161,7 +167,22 @@ where
     per_group * avg_len >= DICTIONARY_PAGE_LIMIT
 }
 
+/// Rows per row group below which a dictionary of values this wide cannot reach the limit.
+fn cannot_overflow(n: usize, row_group_size: usize, value_bytes: usize) -> bool {
+    n.min(row_group_size.max(1)).saturating_mul(value_bytes) < DICTIONARY_PAGE_LIMIT
+}
+
 fn skip_dictionary_for(source: &Source, n: usize, row_group_size: usize) -> bool {
+    let value_bytes = match source {
+        Source::Integer(_) => 4,
+        Source::Integer64(_) => 8,
+        // Strings: only estimate once a row group could hold 1 MB of 64-byte values.
+        Source::Character { .. } | Source::Arrow(_) => 64,
+        _ => return false,
+    };
+    if cannot_overflow(n, row_group_size, value_bytes) {
+        return false;
+    }
     // SAFETY: each sampled index is below n, the length of the source vector.
     unsafe {
         match *source {
@@ -172,6 +193,7 @@ fn skip_dictionary_for(source: &Source, n: usize, row_group_size: usize) -> bool
                 (charsxp as u64, len + 4)
             }),
             Source::Integer(d) => dictionary_would_overflow(n, row_group_size, |i| (d.slice::<i32>(i, 1)[0] as u64, 4)),
+            Source::Integer64(d) => dictionary_would_overflow(n, row_group_size, |i| (d.slice::<i64>(i, 1)[0] as u64, 8)),
             Source::Arrow(ref chunks) => dictionary_would_overflow(n, row_group_size, |i| {
                 use std::hash::{Hash, Hasher};
                 let s = arrow_value(chunks, i);
@@ -179,7 +201,6 @@ fn skip_dictionary_for(source: &Source, n: usize, row_group_size: usize) -> bool
                 s.hash(&mut h);
                 (h.finish(), s.map_or(0, str::len) + 4)
             }),
-            Source::Integer64(d) => dictionary_would_overflow(n, row_group_size, |i| (d.slice::<i64>(i, 1)[0] as u64, 8)),
             _ => false,
         }
     }
