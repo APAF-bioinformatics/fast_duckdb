@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use arrow_array::types::Int32Type;
 use arrow_array::{
-    ArrayRef, BooleanArray, Date32Array, DictionaryArray, Float64Array, Int32Array, Int64Array, StringArray,
+    Array, ArrayRef, BooleanArray, Date32Array, DictionaryArray, Float64Array, Int32Array, Int64Array, StringArray,
     TimestampMicrosecondArray,
 };
 use arrow_buffer::{ArrowNativeType, BooleanBuffer, Buffer, NullBuffer, ScalarBuffer};
@@ -18,6 +18,7 @@ use extendr_api::prelude::*;
 use extendr_ffi as ffi;
 use fast_duckdb_engine::writer::{write_columns_parallel, ParallelWriteOptions};
 
+use crate::lazy_strings::{lazy_chunks, Chunks};
 use crate::{err, Result};
 
 /// Field metadata key holding the original factor levels (`<len>:<bytes>` per level, `-1:` for NA).
@@ -97,6 +98,8 @@ enum Source {
     DateInteger(RData),
     Timestamp(RData, Arc<str>),
     Character { elements: RData, na: usize },
+    /// A lazy string column read by `read_parquet_fast` and never converted to R strings.
+    Arrow(Chunks),
     Factor { codes: RData, levels: ArrayRef },
 }
 
@@ -169,8 +172,43 @@ fn skip_dictionary_for(source: &Source, n: usize, row_group_size: usize) -> bool
                 (charsxp as u64, len + 4)
             }),
             Source::Integer(d) => dictionary_would_overflow(n, row_group_size, |i| (d.slice::<i32>(i, 1)[0] as u64, 4)),
+            Source::Arrow(ref chunks) => dictionary_would_overflow(n, row_group_size, |i| {
+                use std::hash::{Hash, Hasher};
+                let s = arrow_value(chunks, i);
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                s.hash(&mut h);
+                (h.finish(), s.map_or(0, str::len) + 4)
+            }),
             Source::Integer64(d) => dictionary_would_overflow(n, row_group_size, |i| (d.slice::<i64>(i, 1)[0] as u64, 8)),
             _ => false,
+        }
+    }
+}
+
+/// Row `i` of a chunked string column (`None` for null).
+fn arrow_value(chunks: &Chunks, i: usize) -> Option<&str> {
+    let k = chunks.partition_point(|(offset, _)| *offset <= i) - 1;
+    let (offset, arr) = &chunks[k];
+    (!arr.is_null(i - offset)).then(|| arr.value(i - offset))
+}
+
+/// Rows `start..start + n` of a chunked string column; zero-copy when one chunk covers them.
+fn arrow_rows(chunks: &Chunks, start: usize, n: usize) -> std::result::Result<ArrayRef, String> {
+    let end = start + n;
+    let pieces: Vec<ArrayRef> = chunks
+        .iter()
+        .filter_map(|(offset, arr)| {
+            let lo = start.max(*offset);
+            let hi = end.min(offset + arr.len());
+            (lo < hi).then(|| Arc::new(arr.slice(lo - offset, hi - lo)) as ArrayRef)
+        })
+        .collect();
+    match pieces.len() {
+        0 => Ok(Arc::new(StringArray::from(Vec::<Option<&str>>::new()))),
+        1 => Ok(pieces[0].clone()),
+        _ => {
+            let refs: Vec<&dyn Array> = pieces.iter().map(|p| p.as_ref()).collect();
+            arrow::compute::concat(&refs).map_err(|e| e.to_string())
         }
     }
 }
@@ -205,6 +243,8 @@ fn describe_column(name: &str, col: &Robj, local_tz: &str) -> Result<(Field, Sou
         (DataType::Int32, Source::Integer(data_ptr(col)))
     } else if col.is_logical() {
         (DataType::Boolean, Source::Logical(data_ptr(col)))
+    } else if let Some(chunks) = lazy_chunks(col) {
+        (DataType::Utf8, Source::Arrow(chunks))
     } else if col.is_string() {
         let na = unsafe { ffi::R_NaString } as usize;
         (DataType::Utf8, Source::Character { elements: data_ptr(col), na })
@@ -270,6 +310,7 @@ fn build_chunk(source: &Source, name: &str, start: usize, n: usize) -> std::resu
                 }
                 Arc::new(builder.finish())
             }
+            Source::Arrow(chunks) => arrow_rows(chunks, start, n).map_err(|e| format!("Column '{}': {}", name, e))?,
             Source::Factor { codes, levels } => {
                 let v: &[i32] = codes.slice(start, n);
                 let keys: Vec<i32> = v.iter().map(|&c| if c == i32::MIN { 0 } else { c - 1 }).collect();

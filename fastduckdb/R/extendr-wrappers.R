@@ -48,4 +48,8 @@ parquet_schema_rust <- function(path) .Call(wrap__parquet_schema_rust, path)
 #' @export
 clear_metadata_cache_rust <- function() .Call(wrap__clear_metadata_cache_rust)
 
+#' Reports whether `x` is a lazy string vector: 0 = no, 1 = lazy, 2 = lazy but materialised.
+#' @export
+lazy_string_state_rust <- function(x) .Call(wrap__lazy_string_state_rust, x)
+
 # nolint end

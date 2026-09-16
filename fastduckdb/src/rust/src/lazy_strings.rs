@@ -11,7 +11,9 @@ use std::os::raw::{c_int, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-use arrow_array::{Array, StringArray};
+use arrow_array::cast::AsArray;
+use arrow_array::{new_null_array, Array, StringArray};
+use arrow_schema::DataType;
 use extendr_api::prelude::*;
 use extendr_ffi as ffi;
 
@@ -48,6 +50,7 @@ fn class() -> ffi::R_altrep_class_t {
         ffi::R_set_altstring_Elt_method(cls, Some(elt));
         ffi::R_set_altstring_Set_elt_method(cls, Some(set_elt));
         ffi::R_set_altstring_No_NA_method(cls, Some(no_na));
+        ffi::R_set_altvec_Extract_subset_method(cls, Some(extract_subset));
         cls.ptr as usize
     });
     ffi::R_altrep_class_t { ptr: ptr as ffi::SEXP }
@@ -79,6 +82,35 @@ unsafe extern "C" fn finalize(xp: ffi::SEXP) {
     if !ptr.is_null() {
         drop(Box::from_raw(ptr));
         ffi::R_ClearExternalPtr(xp);
+    }
+}
+
+/// 0 = not a lazy string vector, 1 = lazy and unconverted, 2 = lazy but materialised.
+pub fn lazy_state(x: &Robj) -> i32 {
+    unsafe {
+        let sexp = x.get();
+        if ffi::ALTREP(sexp) == 0 || CLASS.get().is_none() || ffi::R_altrep_inherits(sexp, class()) == ffi::Rboolean::FALSE {
+            0
+        } else if state(sexp).materialized.get() {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+/// The Arrow chunks behind `x`, if it is one of our lazy vectors and still unconverted.
+pub fn lazy_chunks(x: &Robj) -> Option<Chunks> {
+    unsafe {
+        let sexp = x.get();
+        if ffi::ALTREP(sexp) == 0 || CLASS.get().is_none() || ffi::R_altrep_inherits(sexp, class()) == ffi::Rboolean::FALSE {
+            return None;
+        }
+        let s = state(sexp);
+        if s.materialized.get() {
+            return None;
+        }
+        s.chunks.borrow().clone()
     }
 }
 
@@ -151,6 +183,63 @@ unsafe extern "C" fn dataptr_or_null(x: ffi::SEXP) -> *const c_void {
     } else {
         std::ptr::null()
     }
+}
+
+/// `x[indx]` without creating R strings: gathers the selected rows into a new lazy vector.
+/// Follows R's rule: 1-based indices; zero, negative, out-of-range or NA give NA
+/// (see `formal/Vetting/ChunkLookup.lean`). Returns NULL (default handling) once materialised.
+unsafe extern "C" fn extract_subset(x: ffi::SEXP, indx: ffi::SEXP, _call: ffi::SEXP) -> ffi::SEXP {
+    let s = state(x);
+    if s.materialized.get() {
+        return std::ptr::null_mut();
+    }
+    let chunks_ref = s.chunks.borrow();
+    let Some(chunks) = chunks_ref.as_ref() else { return std::ptr::null_mut() };
+    let n = s.len;
+    let m = ffi::Rf_xlength(indx) as usize;
+    let rows: Vec<Option<usize>> = match ffi::TYPEOF(indx) {
+        ffi::SEXPTYPE::INTSXP => {
+            let idx = std::slice::from_raw_parts(ffi::DATAPTR_RO(indx) as *const i32, m);
+            idx.iter().map(|&ii| (ii > 0 && (ii as usize) <= n).then(|| ii as usize - 1)).collect()
+        }
+        ffi::SEXPTYPE::REALSXP => {
+            let idx = std::slice::from_raw_parts(ffi::DATAPTR_RO(indx) as *const f64, m);
+            idx.iter()
+                .map(|&di| {
+                    // Same truncation as R's `(R_xlen_t) (di - 1)`.
+                    let ii = (di - 1.0) as i64;
+                    (di.is_finite() && ii >= 0 && (ii as usize) < n).then_some(ii as usize)
+                })
+                .collect()
+        }
+        _ => return std::ptr::null_mut(),
+    };
+    let arrays: Vec<&dyn Array> = chunks
+        .iter()
+        .map(|(_, a)| a as &dyn Array)
+        .collect();
+    let null = new_null_array(&DataType::Utf8, 1);
+    let mut sources = arrays;
+    sources.push(null.as_ref());
+    let null_source = sources.len() - 1;
+    let picks: Vec<(usize, usize)> = rows
+        .iter()
+        .map(|row| match row {
+            Some(i) => {
+                let k = chunks.partition_point(|(offset, _)| *offset <= *i) - 1;
+                (k, i - chunks[k].0)
+            }
+            None => (null_source, 0),
+        })
+        .collect();
+    let gathered = match arrow::compute::interleave(&sources, &picks) {
+        Ok(a) => a,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let result = gathered.as_string::<i32>().clone();
+    drop(chunks_ref);
+    // The Robj is unprotected on drop; R protects the returned value before allocating again.
+    make_lazy_strings(vec![(0, result)], m).get()
 }
 
 unsafe extern "C" fn no_na(x: ffi::SEXP) -> c_int {

@@ -51,13 +51,15 @@ clear_parquet_cache <- function() {
 }
 
 # Prepare a column for the Rust writer: UTF-8 strings and levels, POSIXlt as POSIXct.
+# Lazy string columns from read_parquet_fast() are already UTF-8 and are left untouched,
+# so they can be written without creating R strings.
 prepare_column <- function(x) {
   if (inherits(x, "POSIXlt")) {
     x <- as.POSIXct(x)
   }
   if (is.factor(x)) {
     levels(x) <- enc2utf8(levels(x))
-  } else if (is.character(x)) {
+  } else if (is.character(x) && lazy_string_state_rust(x) != 1L) {
     x <- enc2utf8(x)
   }
   x

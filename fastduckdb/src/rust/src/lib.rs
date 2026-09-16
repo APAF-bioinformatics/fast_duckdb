@@ -78,6 +78,13 @@ fn write_parquet_rust(
     write::write_columns(&df, path, compression, n_rows as usize, local_tz, opts).map(|n| n as f64)
 }
 
+/// Reports whether `x` is a lazy string vector: 0 = no, 1 = lazy, 2 = lazy but materialised.
+/// @export
+#[extendr]
+fn lazy_string_state_rust(x: Robj) -> i32 {
+    lazy_strings::lazy_state(&x)
+}
+
 /// Clears the cache of Parquet file metadata.
 /// @export
 #[extendr]
@@ -130,4 +137,5 @@ extendr_module! {
     fn stream_parquet_filter_rust;
     fn parquet_schema_rust;
     fn clear_metadata_cache_rust;
+    fn lazy_string_state_rust;
 }

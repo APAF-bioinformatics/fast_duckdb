@@ -175,11 +175,13 @@ test_that("Lazy string columns behave like ordinary character vectors", {
   rds_file <- tempfile(fileext = ".rds")
   on.exit(unlink(c(tmp_file, rds_file)), add = TRUE)
 
-  n <- 50000L
+  # Enough distinct values per row group that the writer stores the column plain (not dictionary).
+  n <- 250000L
   u <- ifelse(seq_len(n) %% 9 == 0, NA_character_, paste0("id_", seq_len(n), "_é"))
-  write_parquet_fast(data.frame(u = u, stringsAsFactors = FALSE), tmp_file, row_group_size = 7000L)
+  write_parquet_fast(data.frame(u = u, stringsAsFactors = FALSE), tmp_file, row_group_size = 100000L)
 
   lazy <- read_parquet_fast(tmp_file)$u
+  expect_identical(fastduckdb:::lazy_string_state_rust(lazy), 1L)
   expect_true(is.character(lazy))
   expect_equal(length(lazy), n)
   expect_identical(lazy[c(1, 9, n)], u[c(1, 9, n)])
@@ -251,4 +253,56 @@ test_that("Reads and writes work in a forked child after the thread pool has sta
   })
   res <- parallel::mccollect(child, wait = FALSE, timeout = 60)
   expect_true(isTRUE(res[[1]]))
+})
+
+is_lazy <- function(x) fastduckdb:::lazy_string_state_rust(x) == 1L
+
+test_that("Subsetting lazy strings matches R semantics and stays lazy", {
+  f <- tempfile(fileext = ".parquet")
+  on.exit(unlink(f), add = TRUE)
+  n <- 240000L
+  u <- ifelse(seq_len(n) %% 11 == 0, NA_character_, paste0("row_", seq_len(n)))
+  write_parquet_fast(data.frame(u = u, v = seq_len(n)), f, row_group_size = 100000L)
+
+  lazy <- function() read_parquet_fast(f)$u
+  expect_true(is_lazy(lazy()))
+  idx_int <- c(1L, 11L, 100000L, 100001L, n, NA, n + 1L, 0L, 239999L)
+  idx_dbl <- c(1, 2.9, 11, 100000.5, n, NA, n + 1, 0.5, -0.5, Inf, NaN)
+  expect_identical(lazy()[idx_int], u[idx_int])
+  expect_identical(lazy()[idx_dbl], u[idx_dbl])
+  expect_identical(lazy()[-(1:10)], u[-(1:10)])
+  keep <- seq_len(n) %% 3 == 0
+  expect_identical(lazy()[keep], u[keep])
+  expect_identical(head(lazy(), 7), head(u, 7))
+  expect_identical(rev(lazy()), rev(u))
+
+  sub <- lazy()[keep]
+  expect_true(is_lazy(sub))
+  expect_identical(sub[5:9], u[keep][5:9])
+
+  df <- read_parquet_fast(f)
+  filtered <- df[df$v > 150000, ]
+  expect_true(is_lazy(filtered$u))
+  expect_identical(filtered$u, u[seq_len(n) > 150000])
+})
+
+test_that("Lazy string columns are written without materialising", {
+  f <- tempfile(fileext = ".parquet")
+  g <- tempfile(fileext = ".parquet")
+  on.exit(unlink(c(f, g)), add = TRUE)
+  n <- 240000L
+  u <- ifelse(seq_len(n) %% 7 == 0, NA_character_, paste0("id_", seq_len(n), "_é"))
+  write_parquet_fast(data.frame(u = u, v = seq_len(n)), f, row_group_size = 100000L)
+
+  df <- read_parquet_fast(f)
+  sub <- df[df$v %% 2 == 0, ]
+  write_parquet_fast(sub, g, row_group_size = 30000L)
+  expect_true(is_lazy(sub$u))
+  expect_true(is_lazy(df$u))
+  back <- read_parquet_fast(g)
+  expect_identical(back$u, u[seq_len(n) %% 2 == 0])
+  expect_identical(back$v, seq(2L, n, by = 2L))
+
+  write_parquet_fast(df, g, row_group_size = 7000L)
+  expect_identical(read_parquet_fast(g)$u, u)
 })
