@@ -155,7 +155,7 @@ where
     };
     let per_group = estimated.min(n).min(row_group_size.max(1));
     let avg_len = bytes / distinct;
-    per_group * avg_len > DICTIONARY_PAGE_LIMIT
+    per_group * avg_len >= DICTIONARY_PAGE_LIMIT
 }
 
 fn skip_dictionary_for(source: &Source, n: usize, row_group_size: usize) -> bool {
