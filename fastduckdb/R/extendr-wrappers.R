@@ -7,7 +7,7 @@ NULL
 
 #' Reads a Parquet file directly into an R data.frame.
 #'
-#' @param path Path to the Parquet file.
+#' @param paths Paths to one or more Parquet files with the same columns.
 #' @param columns Character vector of column names to select (optional).
 #' @param n_threads Decoder threads (0 = all cores).
 #' @param lazy_strings Return plain string columns as lazy ALTREP vectors.
@@ -15,7 +15,7 @@ NULL
 #' @param filter_lo Inclusive lower bounds, one per filter column.
 #' @param filter_hi Inclusive upper bounds, one per filter column.
 #' @export
-read_parquet_rust <- function(path, columns, n_threads, lazy_strings, filter_cols, filter_lo, filter_hi) .Call(wrap__read_parquet_rust, path, columns, n_threads, lazy_strings, filter_cols, filter_lo, filter_hi)
+read_parquet_rust <- function(paths, columns, n_threads, lazy_strings, filter_cols, filter_lo, filter_hi) .Call(wrap__read_parquet_rust, paths, columns, n_threads, lazy_strings, filter_cols, filter_lo, filter_hi)
 
 #' Writes an R data.frame to a Parquet file.
 #'

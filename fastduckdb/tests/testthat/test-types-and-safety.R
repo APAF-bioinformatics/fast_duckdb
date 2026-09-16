@@ -346,3 +346,39 @@ test_that("Filtered reads match base R filtering and skip row groups", {
   expect_error(read_parquet_fast(f, filter = list(id = c(5, 1))), "lower <= upper")
   expect_error(read_parquet_fast(f, filter = list(c(1, 2))), "named list")
 })
+
+test_that("Multiple files and directories read as one data.frame", {
+  dir <- tempfile("parts")
+  dir.create(dir)
+  on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+  n <- 60000L
+  df <- data.frame(
+    id = seq_len(n),
+    x = ifelse(seq_len(n) %% 9 == 0, NA, seq_len(n) / 4),
+    s = paste0("s", seq_len(n) %% 37),
+    u = paste0("unique_", seq_len(n)),
+    g = factor(paste0("g", seq_len(n) %% 4), levels = c("g3", "g2", "g1", "g0")),
+    stringsAsFactors = FALSE
+  )
+  bounds <- list(1:25000, 25001:25010, 25011:n)
+  files <- file.path(dir, sprintf("part-%d.parquet", seq_along(bounds)))
+  invisible(Map(function(rows, f) write_parquet_fast(df[rows, ], f, row_group_size = 8000L), bounds, files))
+  # A file with columns in a different order still combines by name.
+  write_parquet_fast(df[bounds[[2]], rev(names(df))], files[2])
+
+  expect_identical(read_parquet_fast(files), df)
+  expect_identical(read_parquet_fast(dir), df)
+  expect_identical(read_parquet_fast(rev(files))$id, c(bounds[[3]], bounds[[2]], bounds[[1]]))
+  expect_identical(read_parquet_fast(files, columns = c("u", "id"), lazy_strings = FALSE), df[, c("u", "id")])
+
+  kept <- df[df$id >= 24000 & df$id <= 26000, ]
+  rownames(kept) <- NULL
+  expect_identical(read_parquet_fast(dir, filter = list(id = c(24000, 26000))), kept)
+
+  other <- file.path(dir, "part-9.parquet")
+  write_parquet_fast(data.frame(id = 1:2, x = c(1, 2)), other)
+  expect_error(read_parquet_fast(dir), "Schema mismatch")
+  write_parquet_fast(transform(df[1:2, ], id = as.numeric(id)), other)
+  expect_error(read_parquet_fast(dir), "Schema mismatch")
+  expect_error(read_parquet_fast(tempfile("empty_dir_that_does_not_exist")), "does not exist")
+})

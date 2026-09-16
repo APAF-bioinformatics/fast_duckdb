@@ -15,7 +15,10 @@
 #' elements are used, and the whole column is converted on first bulk access.
 #' File metadata is cached per file version; see [clear_parquet_cache()].
 #'
-#' @param path Path to the Parquet file.
+#' @param path Path to a Parquet file, a character vector of files, or a
+#'   directory (all `.parquet` files below it, in sorted order). Multiple files
+#'   must have the same columns and types (in any order) and are combined into
+#'   one data.frame in the given order.
 #' @param columns Optional character vector of column names to project.
 #' @param n_threads Number of decoder threads; `0` uses all cores.
 #' @param lazy_strings Return plain string columns as lazy character vectors.
@@ -29,15 +32,13 @@
 #' @export
 read_parquet_fast <- function(path, columns = NULL, n_threads = 0L,
                               lazy_strings = TRUE, filter = NULL) {
-  if (!file.exists(path)) {
-    stop("File does not exist: ", path)
-  }
+  paths <- expand_parquet_paths(path)
   if (!is.null(columns)) {
     columns <- as.character(columns)
   }
   ranges <- parse_filter(filter)
   read_parquet_rust(
-    path = path,
+    paths = paths,
     columns = columns,
     n_threads = as.integer(n_threads),
     lazy_strings = isTRUE(lazy_strings),
@@ -45,6 +46,29 @@ read_parquet_fast <- function(path, columns = NULL, n_threads = 0L,
     filter_lo = ranges$lo,
     filter_hi = ranges$hi
   )
+}
+
+# Expand files and directories into an ordered vector of Parquet files.
+expand_parquet_paths <- function(path) {
+  path <- as.character(path)
+  if (length(path) == 0) {
+    stop("`path` must name at least one Parquet file or directory.")
+  }
+  missing <- path[!file.exists(path)]
+  if (length(missing) > 0) {
+    stop("File does not exist: ", paste(missing, collapse = ", "))
+  }
+  expanded <- unlist(lapply(path, function(p) {
+    if (dir.exists(p)) {
+      sort(list.files(p, pattern = "\\.parquet$", full.names = TRUE, recursive = TRUE))
+    } else {
+      p
+    }
+  }))
+  if (length(expanded) == 0) {
+    stop("No .parquet files found in: ", paste(path, collapse = ", "))
+  }
+  expanded
 }
 
 # Validate a filter list and split it into column names and bounds.

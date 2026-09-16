@@ -33,7 +33,7 @@ pub(crate) fn mk_char(s: &str) -> ffi::SEXP {
 
 /// Reads a Parquet file directly into an R data.frame.
 ///
-/// @param path Path to the Parquet file.
+/// @param paths Paths to one or more Parquet files with the same columns.
 /// @param columns Character vector of column names to select (optional).
 /// @param n_threads Decoder threads (0 = all cores).
 /// @param lazy_strings Return plain string columns as lazy ALTREP vectors.
@@ -43,7 +43,7 @@ pub(crate) fn mk_char(s: &str) -> ffi::SEXP {
 /// @export
 #[extendr]
 fn read_parquet_rust(
-    path: &str,
+    paths: Vec<String>,
     columns: Nullable<Vec<String>>,
     n_threads: i32,
     lazy_strings: bool,
@@ -56,8 +56,11 @@ fn read_parquet_rust(
         Nullable::Null => None,
     };
     let threads = resolve_threads(n_threads);
+    if paths.is_empty() {
+        return Err(Error::Other("At least one Parquet file is required".into()));
+    }
     if filter_cols.is_empty() {
-        return read::read_parquet(path, col_filter, threads, lazy_strings);
+        return read::read_parquet(&paths, col_filter, threads, lazy_strings);
     }
     let filters: Vec<(String, f64, f64)> = filter_cols
         .into_iter()
@@ -65,7 +68,7 @@ fn read_parquet_rust(
         .zip(filter_hi)
         .map(|((c, lo), hi)| (c, lo, hi))
         .collect();
-    read::read_parquet_filtered(path, col_filter, &filters, threads, lazy_strings)
+    read::read_parquet_filtered(&paths, col_filter, &filters, threads, lazy_strings)
 }
 
 /// Writes an R data.frame to a Parquet file.
