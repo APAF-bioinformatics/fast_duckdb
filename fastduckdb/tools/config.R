@@ -102,7 +102,8 @@ new_txt <- gsub("@CRAN_FLAGS@", .cran_flags, mv_txt) |>
   gsub("@CLEAN_TARGET@", .clean_targets, x = _) |>
   gsub("@LIBDIR@", .libdir, x = _) |>
   gsub("@TARGET@", .target, x = _) |>
-  gsub("@PANIC_EXPORTS@", .panic_exports, x = _)
+  gsub("@PANIC_EXPORTS@", .panic_exports, x = _) |>
+  gsub("@QUERY_LIBS@", if (Sys.info()[["sysname"]] == "Linux") "-ldl" else "", x = _)
 
 message("Writing `", mv_ofp, "`.")
 con <- file(mv_ofp, open = "wb")
@@ -129,3 +130,18 @@ saveRDS(list(schema = 1L, api = "incremental-parquet-v2", input_modes = "r_colum
   cargo_locked = TRUE, rustc = system2("rustc", "--version", stdout = TRUE),
   cargo = system2("cargo", "--version", stdout = TRUE), r_version = R.version.string),
   "inst/incremental-manifest.rds", version = 3)
+
+# PERF-108: the query interface is optional and separately capability-bound.
+query_paths <- c("DESCRIPTION", "R/query.R", "src/query.c", "src/query_duckdb.h",
+  "src/entrypoint.c", "src/rust/src/lib.rs", "inst/include/fastduckdb_query.h")
+query_hashes <- vapply(query_paths, function(path) {
+  output <- system2("sha256sum", shQuote(path), stdout = TRUE)
+  if (length(output) != 1L || !grepl("^[a-f0-9]{64} ", output)) stop("cannot hash query source")
+  substr(output, 1L, 64L)
+}, character(1))
+saveRDS(list(schema = 1L, api = "duckdb-c-scope-v1", registration_abi = 1L,
+  source_sha256 = query_hashes, duckdb_package = "1.5.5", platform = "linux_x86_64",
+  max_batch_rows = 10000L, max_batch_bytes = 67108864, threads = 8L,
+  engine_limit = "12GiB", spill = FALSE, unsigned_extensions = FALSE,
+  streaming_api_deprecated = TRUE, qualified = FALSE),
+  "inst/query-manifest.rds", version = 3)
