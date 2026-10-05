@@ -110,3 +110,22 @@ writeLines(new_txt, con, sep = "\n")
 close(con)
 
 message("`tools/config.R` has finished.")
+
+# WFX-002: source identity is recorded at installation, never generated at analysis time.
+source_paths <- c("DESCRIPTION", "tools/config.R", "src/Makevars.in", "src/rust/Cargo.lock",
+  "R/incremental.R", "R/fastduckdb.R", "src/rust/document.rs", "src/rust/src/incremental.rs", "src/rust/src/write.rs",
+  "src/rust/crates/fast_duckdb_engine/src/writer.rs")
+source_hashes <- vapply(source_paths, function(path) {
+  output <- system2("sha256sum", shQuote(path), stdout = TRUE)
+  if (length(output) != 1L || !grepl("^[a-f0-9]{64} ", output)) stop("cannot hash writer source")
+  substr(output, 1L, 64L)
+}, character(1))
+dir.create("inst", showWarnings = FALSE)
+saveRDS(list(schema = 1L, api = "incremental-parquet-v2", input_modes = "r_columns", platform = "linux_x86_64",
+  supported = identical(Sys.info()[["sysname"]], "Linux") && identical(Sys.info()[["machine"]], "x86_64"),
+  upstream = "d78511504fbdb89fbf34bc26b22b3ff1524b0555", source_sha256 = source_hashes,
+  columns = c("double", "integer", "logical", "character", "factor"),
+  max_batch_rows = 10000L, max_batch_bytes = 67108864, max_threads = 8L,
+  cargo_locked = TRUE, rustc = system2("rustc", "--version", stdout = TRUE),
+  cargo = system2("cargo", "--version", stdout = TRUE), r_version = R.version.string),
+  "inst/incremental-manifest.rds", version = 3)

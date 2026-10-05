@@ -18,7 +18,7 @@ extendr-api = '0.9'
 extendr-ffi = '0.9'
 fast_duckdb_engine = { path = "crates/fast_duckdb_engine" }
 arrow = { version = "60", default-features = false }
-arrow-array = "60"
+arrow-array = { version = "60", features = ["ffi"] }
 arrow-buffer = "60"
 arrow-schema = "60"
 

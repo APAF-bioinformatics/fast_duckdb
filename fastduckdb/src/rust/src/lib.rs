@@ -1,6 +1,7 @@
 mod lazy_strings;
 mod read;
 mod write;
+mod incremental;
 
 use extendr_api::prelude::*;
 use extendr_ffi as ffi;
@@ -173,4 +174,5 @@ extendr_module! {
     fn parquet_schema_rust;
     fn clear_metadata_cache_rust;
     fn lazy_string_state_rust;
+    use incremental;
 }

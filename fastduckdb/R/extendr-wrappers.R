@@ -15,7 +15,7 @@ NULL
 #' @param filter_lo Inclusive lower bounds, one per filter column.
 #' @param filter_hi Inclusive upper bounds, one per filter column.
 #' @keywords internal
-#' @export
+#' @keywords internal
 read_parquet_rust <- function(paths, columns, n_threads, lazy_strings, filter_cols, filter_lo, filter_hi) .Call(wrap__read_parquet_rust, paths, columns, n_threads, lazy_strings, filter_cols, filter_lo, filter_hi)
 
 #' Writes an R data.frame to a Parquet file.
@@ -29,7 +29,7 @@ read_parquet_rust <- function(paths, columns, n_threads, lazy_strings, filter_co
 #' @param n_threads Encoder threads (0 = all cores).
 #' @param statistics Statistics level ("chunk", "page", "none").
 #' @keywords internal
-#' @export
+#' @keywords internal
 write_parquet_rust <- function(df, path, compression, n_rows, local_tz, row_group_size, n_threads, statistics) .Call(wrap__write_parquet_rust, df, path, compression, n_rows, local_tz, row_group_size, n_threads, statistics)
 
 #' Streams multiple Parquet files, filters rows where `filter_col >= min_val`,
@@ -43,24 +43,24 @@ write_parquet_rust <- function(df, path, compression, n_rows, local_tz, row_grou
 #' @param compression Compression algorithm.
 #' @param n_threads Worker threads (0 = all cores).
 #' @keywords internal
-#' @export
+#' @keywords internal
 stream_parquet_filter_rust <- function(input_paths, output_path, filter_col, min_val, max_val, compression, n_threads) .Call(wrap__stream_parquet_filter_rust, input_paths, output_path, filter_col, min_val, max_val, compression, n_threads)
 
 #' Inspects schema of a Parquet file without materializing full data.
 #'
 #' @param path Path to Parquet file.
 #' @keywords internal
-#' @export
+#' @keywords internal
 parquet_schema_rust <- function(path) .Call(wrap__parquet_schema_rust, path)
 
 #' Clears the cache of Parquet file metadata.
 #' @keywords internal
-#' @export
+#' @keywords internal
 clear_metadata_cache_rust <- function() .Call(wrap__clear_metadata_cache_rust)
 
 #' Reports whether `x` is a lazy string vector: 0 = no, 1 = lazy, 2 = lazy but materialised.
 #' @keywords internal
-#' @export
+#' @keywords internal
 lazy_string_state_rust <- function(x) .Call(wrap__lazy_string_state_rust, x)
 
 # nolint end

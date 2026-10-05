@@ -15,6 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let wrappers = fastduckdb::get_fastduckdb_metadata()
         .make_r_wrappers(true, "fastduckdb")
         .map_err(|e| format!("failed to generate wrappers: {e}"))?;
+    let wrappers = wrappers.replace("#' @export\n", "#' @keywords internal\n");
     std::fs::write(&wrapper_path, format!("{header}{wrappers}{footer}"))
         .map_err(|e| format!("failed to write {:?}: {e}", wrapper_path))?;
     println!("Successfully wrote wrappers to {:?}", wrapper_path);

@@ -189,6 +189,8 @@ pub struct ParallelParquetWriter {
 impl ParallelParquetWriter {
     pub fn create<P: AsRef<Path>>(path: P, schema: SchemaRef, compression: &str, opts: &ParallelWriteOptions) -> Result<Self, String> {
         let mut builder = WriterProperties::builder()
+            .set_key_value_metadata(Some(schema.metadata().iter().map(|(key, value)|
+                parquet::file::metadata::KeyValue::new(key.clone(), Some(value.clone()))).collect()))
             .set_compression(parse_compression(compression)?)
             .set_statistics_enabled(opts.statistics);
         for f in schema
@@ -207,9 +209,10 @@ impl ParallelParquetWriter {
             .map_err(|e| format!("Failed to convert schema: {}", e))?;
         let path = path.as_ref().to_path_buf();
         let tmp = temp_sibling(&path);
-        let file = File::create(&tmp).map_err(|e| format!("Failed to create file: {}", e))?;
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)
+            .map_err(|e| format!("Failed to create file: {}", e))?;
         let writer = SerializedFileWriter::new(file, parquet_schema.root_schema_ptr(), props)
-            .map_err(|e| format!("Failed to create parquet writer: {}", e))?;
+            .map_err(|e| { let _ = fs::remove_file(&tmp); format!("Failed to create parquet writer: {}", e) })?;
         let factory = ArrowRowGroupWriterFactory::new(&writer, schema.clone());
         Ok(ParallelParquetWriter {
             writer: Some(writer),
@@ -222,6 +225,9 @@ impl ParallelParquetWriter {
             path,
         })
     }
+
+    /// Physical path used until successful finish; callers can advise written pages.
+    pub fn temporary_path(&self) -> &Path { &self.tmp }
 
     /// Encodes and appends row groups with the given row counts, in order.
     /// `make(i, col, start, len)` yields rows `start..start + len` of row group `i`.
@@ -291,6 +297,15 @@ impl ParallelParquetWriter {
         Ok(())
     }
 
+    /// Publish an incremental output exclusively; Drop removes only our temporary link.
+    pub fn finish_new(mut self) -> Result<usize, String> {
+        let writer = self.writer.take().expect("writer already finished");
+        writer.close().map_err(|e| format!("Failed to finalize parquet file: {}", e))?;
+        fs::hard_link(&self.tmp, &self.path)
+            .map_err(|e| format!("Failed to publish fresh output: {}", e))?;
+        Ok(self.rows)
+    }
+
     /// Writes the footer and moves the file into place; returns the rows written.
     pub fn finish(mut self) -> Result<usize, String> {
         let writer = self.writer.take().expect("writer already finished");
@@ -302,9 +317,8 @@ impl ParallelParquetWriter {
 
 impl Drop for ParallelParquetWriter {
     fn drop(&mut self) {
-        if self.writer.take().is_some() {
-            let _ = fs::remove_file(&self.tmp);
-        }
+        self.writer.take();
+        let _ = fs::remove_file(&self.tmp);
     }
 }
 
