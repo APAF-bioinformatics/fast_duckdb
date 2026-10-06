@@ -137,6 +137,17 @@ pub struct ParquetReadPlan {
 }
 
 impl ParquetReadPlan {
+    /// Incremental decoder over a retained file identity. The caller owns worker
+    /// scheduling and backpressure; this never collects an entire row group.
+    pub fn open_owned_row_group(&self, file: File, row_group: usize)
+        -> Result<ParquetRecordBatchReader, String> {
+        let builder = ParquetRecordBatchReaderBuilder::new_with_metadata(file, self.metadata.clone());
+        let mask = ProjectionMask::roots(builder.parquet_schema(), self.selected_roots.iter().copied());
+        builder.with_projection(mask).with_row_groups(vec![row_group])
+            .with_batch_size(10000.min(decode_batch_rows(10000, self.selected_roots.len())))
+            .build().map_err(|e| format!("Persistent decoder: {}", e))
+    }
+
     pub fn num_rows(&self) -> usize {
         *self.row_group_offsets.last().unwrap_or(&0)
     }

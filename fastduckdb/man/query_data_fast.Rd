@@ -4,7 +4,7 @@
 \alias{query_data_fast}
 \title{Collect a Small Query Result Under Fixed Bounds}
 \usage{
-query_data_fast(scope, sql, max_rows = 10000L)
+query_data_fast(scope, sql, max_rows = 10000L, params = list())
 }
 \arguments{
 \item{scope}{A native query scope.}
@@ -12,6 +12,8 @@ query_data_fast(scope, sql, max_rows = 10000L)
 \item{sql}{One SQL statement.}
 
 \item{max_rows}{Maximum total rows, from zero through 10,000.}
+
+\item{params}{List of scalar logical, integer, double, string or NULL bindings.}
 }
 \value{
 A data frame; refuses results exceeding the row or 64 MiB total

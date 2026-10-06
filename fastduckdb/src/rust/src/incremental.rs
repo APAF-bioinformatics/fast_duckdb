@@ -148,6 +148,62 @@ fn append_incremental_r_rust(mut writer: ExternalPtr<IncrementalWriter>, df: Lis
     writer.append(batch, df.into_robj(), bytes)?;
     Ok(writer.info())
 }
+
+/// Import only an already bounded owned query stream. Generate dense physical
+/// ordinals and automatic row keys natively; all remaining fields must exist.
+/// @keywords internal
+#[extendr]
+fn append_owned_query_rust(mut writer: ExternalPtr<IncrementalWriter>, stream: Robj,
+    owner: Robj, ordinal: &str, row_key: &str) -> Result<Robj> {
+    let mut reader = import_stream(&stream)?;
+    let mut imported = Vec::new();
+    let mut rows = 0usize;
+    let mut bytes = 0usize;
+    for batch in &mut reader {
+        let batch = batch.map_err(err("Owned query import"))?;
+        rows += batch.num_rows();
+        bytes = bytes.saturating_add(batch.get_array_memory_size());
+        if rows > MAX_BATCH_ROWS || bytes > 67108864 {
+            return Err(Error::Other("Owned query input exceeds batch bounds".into()));
+        }
+        imported.push(batch);
+    }
+    for batch in imported {
+        let offset = writer.written + writer.pending_rows;
+        if offset + batch.num_rows() > i32::MAX as usize {
+            return Err(Error::Other("Checkpoint ordinal exceeds integer range".into()));
+        }
+        let mut columns: Vec<ArrayRef> = Vec::new();
+        for field in writer.schema.fields() {
+            let array: ArrayRef = if field.name() == ordinal {
+                Arc::new(arrow_array::Int32Array::from_iter_values(
+                    (offset + 1..=offset + batch.num_rows()).map(|i| i as i32)))
+            } else if !row_key.is_empty() && field.name() == row_key {
+                Arc::new(arrow_array::StringArray::from_iter_values(
+                    (offset + 1..=offset + batch.num_rows()).map(|i| i.to_string())))
+            } else {
+                let index = batch.schema().index_of(field.name()).map_err(err("Missing query field"))?;
+                arrow::compute::cast(batch.column(index), field.data_type()).map_err(err("Query codec cast"))?
+            };
+            columns.push(array);
+        }
+        let output = RecordBatch::try_new(writer.schema.clone(), columns).map_err(err("Query checkpoint schema"))?;
+        let size = output.get_array_memory_size();
+        if size > 67108864 { return Err(Error::Other("Query checkpoint batch exceeds 64 MiB".into())); }
+        // A projection still retains its complete producer Table through the
+        // owner guard. Charge that owner once while it is present in the queue,
+        // and again if a flush releases it before this append.
+        let retained = writer.guards.iter().any(|guard| unsafe { guard.get() == owner.get() });
+        let mut charge = size.saturating_add(if retained { 0 } else { bytes });
+        if writer.pending_rows > 0 && (writer.pending_rows + output.num_rows() > MAX_GROUP_ROWS ||
+            writer.pending_bytes.saturating_add(charge) > MAX_GROUP_BYTES) {
+            writer.flush()?;
+            charge = size.saturating_add(bytes);
+        }
+        writer.append(output, owner.clone(), charge)?;
+    }
+    Ok(writer.info())
+}
 /// @keywords internal
 #[extendr]
 fn flush_incremental_rust(mut writer: ExternalPtr<IncrementalWriter>) -> Result<Robj> { writer.flush()?; Ok(writer.info()) }
@@ -171,6 +227,7 @@ extendr_module! {
     fn open_incremental_r_rust;
     fn append_incremental_arrow_rust;
     fn append_incremental_r_rust;
+    fn append_owned_query_rust;
     fn flush_incremental_rust;
     fn close_incremental_rust;
     fn abort_incremental_rust;

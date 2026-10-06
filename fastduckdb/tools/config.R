@@ -132,7 +132,8 @@ saveRDS(list(schema = 1L, api = "incremental-parquet-v2", input_modes = "r_colum
   "inst/incremental-manifest.rds", version = 3)
 
 # PERF-108: the query interface is optional and separately capability-bound.
-query_paths <- c("DESCRIPTION", "R/query.R", "src/query.c", "src/query_duckdb.h",
+query_paths <- c("DESCRIPTION", "R/query.R", "R/query-writer.R", "src/rust/src/incremental.rs", "src/query/query.c", "src/query/query_duckdb.h",
+  "src/query/query_init.c", "src/query/arrow_abi.h",
   "src/entrypoint.c", "src/rust/src/lib.rs", "inst/include/fastduckdb_query.h")
 query_hashes <- vapply(query_paths, function(path) {
   output <- system2("sha256sum", shQuote(path), stdout = TRUE)
@@ -143,5 +144,7 @@ saveRDS(list(schema = 1L, api = "duckdb-c-scope-v1", registration_abi = 1L,
   source_sha256 = query_hashes, duckdb_package = "1.5.5", platform = "linux_x86_64",
   max_batch_rows = 10000L, max_batch_bytes = 67108864, threads = 8L,
   engine_limit = "12GiB", spill = FALSE, unsigned_extensions = FALSE,
-  streaming_api_deprecated = TRUE, qualified = FALSE),
+  streaming_api_deprecated = TRUE, qualified = FALSE,
+  experimental_owned_output = list(api = "owned-query-writer-v1", qualified = FALSE,
+    retained_input_charged = TRUE)),
   "inst/query-manifest.rds", version = 3)

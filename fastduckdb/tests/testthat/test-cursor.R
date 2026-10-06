@@ -1,0 +1,52 @@
+test_that("persistent readers preserve physical order across row groups and release workers", {
+  root <- tempfile("cursor-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE))
+  path <- file.path(root, "input.parquet")
+  x <- data.frame(id = seq_len(40005L), quantity = rep(c(0, NA_real_, 1e16), length.out = 40005L),
+    annotation = rep(c("alpha", "\u03b2", NA_character_), length.out = 40005L))
+  for (column in seq_len(16L)) x[[paste0("wide", column)]] <- rep(strrep("text", 12), nrow(x))
+  arrow::write_parquet(x, path, chunk_size = 4103L)
+  cursor <- open_parquet_cursor_fast(path, c("annotation", "id", "quantity"))
+  on.exit(close_parquet_cursor_fast(cursor), add = TRUE)
+  pages <- list()
+  repeat {
+    part <- fetch_parquet_cursor_fast(cursor)
+    expect_lte(nrow(part), 10000L)
+    if (!nrow(part)) break
+    pages[[length(pages) + 1L]] <- part
+  }
+  actual <- do.call(rbind, pages)
+  rownames(actual) <- NULL
+  expect_identical(actual, x[c("annotation", "id", "quantity")])
+  info <- parquet_cursor_info_fast(cursor)
+  expect_identical(info$workers, 8L)
+  expect_equal(info$metadata_plans, 1)
+  expect_equal(info$decoder_starts, ceiling(nrow(x) / 4103))
+  close_parquet_cursor_fast(cursor)
+  expect_true(parquet_cursor_info_fast(cursor)$closed)
+  expect_false(parquet_cursor_info_fast(cursor)$retained_file)
+  expect_false(parquet_cursor_info_fast(cursor)$retained_metadata)
+  expect_error(fetch_parquet_cursor_fast(cursor), "closed")
+  for (iteration in 1:3) {
+    early <- open_parquet_cursor_fast(path, "id")
+    expect_identical(fetch_parquet_cursor_fast(early, 3L)$id, 1:3)
+    close_parquet_cursor_fast(early)
+    close_parquet_cursor_fast(early)
+  }
+  wide <- open_parquet_cursor_fast(path)
+  expect_identical(fetch_parquet_cursor_fast(wide), x[seq_len(10000L), ])
+  close_parquet_cursor_fast(wide)
+  stale <- open_parquet_cursor_fast(path)
+  replacement <- file.path(root, "replacement.parquet")
+  arrow::write_parquet(x[0, ], replacement)
+  expect_true(file.rename(replacement, path))
+  expect_error(fetch_parquet_cursor_fast(stale), "changed")
+  expect_true(parquet_cursor_info_fast(stale)$closed)
+  empty <- open_parquet_cursor_fast(path)
+  expect_equal(nrow(fetch_parquet_cursor_fast(empty)), 0L)
+  close_parquet_cursor_fast(empty)
+  expect_error(open_parquet_cursor_fast(path, "absent"), "not found")
+  expect_error(open_parquet_cursor_fast(path, n_threads = 4L), "eight")
+  invisible(gc())
+})

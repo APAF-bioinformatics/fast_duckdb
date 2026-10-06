@@ -1,10 +1,10 @@
 TARGET_DIR = ./rust/target
 LIBDIR = $(TARGET_DIR)/@LIBDIR@
 STATLIB = $(LIBDIR)/libfastduckdb.a
-PKG_LIBS = -L$(LIBDIR) -lfastduckdb @QUERY_LIBS@
-PKG_CFLAGS = -fno-fast-math
+PKG_LIBS = -L$(LIBDIR) -lfastduckdb
+OBJECTS = entrypoint.o
 
-all: $(SHLIB) rust_clean
+all: $(SHLIB) query_module rust_clean
 
 .PHONY: $(STATLIB)
 
@@ -51,3 +51,7 @@ rust_clean: $(SHLIB)
 
 clean:
 	rm -Rf $(SHLIB) $(STATLIB) $(OBJECTS) $(TARGET_DIR) $(VENDOR_DIR)
+
+.PHONY: query_module
+query_module:
+	cd query && PKG_LIBS="@QUERY_LIBS@" "$(R_HOME)/bin/R" CMD SHLIB -o "../fastduckdb_query$(SHLIB_EXT)" query.c query_init.c

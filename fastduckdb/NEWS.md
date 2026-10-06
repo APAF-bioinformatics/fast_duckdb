@@ -18,8 +18,9 @@ applications must retain their whole-process memory guards.
 
 The new query capability targets the pinned Linux x86_64 / DuckDB 1.5.5 runtime.
 It uses eight threads, a 12 GiB engine budget and no spill by default. Supported
-query output is primitive numeric, logical and UTF-8 text; unsupported types or
-inexact large integer conversion fail explicitly. The current public streaming
+query output uses Arrow conversion for scalar numeric, logical, UTF-8 text,
+64-bit integer, decimal and temporal columns. Nested output types are rejected;
+the DIA adapter separately requires double quantities. The current public streaming
 API is deprecated upstream, so upgrades require adapter requalification.
 
 Also includes the previously qualified bounded incremental Parquet writer,
@@ -27,3 +28,7 @@ with explicit append/finish/abort ownership and collision-safe publication.
 
 Validation and performance results must be attached before this candidate is
 published. No whole-DIA or cross-platform qualification is claimed here.
+
+Build manifests describe capabilities and source identities. They do not grant
+production qualification; applications must bind a successful qualification
+decision to the exact package and engine artifacts they deploy.

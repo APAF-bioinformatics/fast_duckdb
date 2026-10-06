@@ -4,12 +4,14 @@
 \alias{execute_query_fast}
 \title{Execute a Non-SELECT Statement}
 \usage{
-execute_query_fast(scope, sql)
+execute_query_fast(scope, sql, params = list())
 }
 \arguments{
 \item{scope}{A native query scope.}
 
 \item{sql}{One statement. SELECT requires send_query_fast()/fetch_query_fast().}
+
+\item{params}{List of supported scalar parameter bindings.}
 }
 \value{
 NULL invisibly; no result table is collected into R.

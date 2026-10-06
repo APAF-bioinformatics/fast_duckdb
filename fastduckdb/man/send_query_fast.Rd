@@ -4,12 +4,14 @@
 \alias{send_query_fast}
 \title{Start a Native Query Result}
 \usage{
-send_query_fast(scope, sql)
+send_query_fast(scope, sql, params = list())
 }
 \arguments{
 \item{scope}{A native query scope, with no other active result.}
 
 \item{sql}{One SQL statement. Quote data and identifiers before constructing SQL.}
+
+\item{params}{List of scalar logical, integer, double, string or NULL bindings.}
 }
 \value{
 Owned result handle, retaining its scope. Clear it after use.

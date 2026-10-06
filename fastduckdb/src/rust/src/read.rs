@@ -20,6 +20,200 @@ use crate::lazy_strings::{make_lazy_strings, Chunks};
 use crate::write::{decode_levels, LEVELS_KEY};
 use crate::{alloc_vector, err, mk_char, Result};
 
+// One queued <=64MiB batch per worker. Decoders may also own an in-flight batch
+// and upstream Parquet buffers, so the process guard remains authoritative.
+type CursorMessage = std::result::Result<Option<RecordBatch>, String>;
+pub struct ParquetCursor {
+    plan: Option<std::sync::Arc<ParquetReadPlan>>,
+    file: Option<std::fs::File>,
+    path: String,
+    identity: Vec<u64>,
+    receivers: Vec<std::sync::mpsc::Receiver<CursorMessage>>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+    cancelled: std::sync::Arc<AtomicBool>,
+    group: usize,
+    tail: Option<RecordBatch>,
+    delivered: usize,
+    closed: bool,
+    decoder_starts: std::sync::Arc<AtomicUsize>,
+}
+
+fn cursor_identity_metadata(m: std::fs::Metadata) -> Result<Vec<u64>> {
+    #[cfg(unix)] {
+        use std::os::unix::fs::MetadataExt;
+        Ok(vec![m.dev(), m.ino(), m.len(), m.mtime() as u64, m.mtime_nsec() as u64,
+            m.ctime() as u64, m.ctime_nsec() as u64])
+    }
+    #[cfg(not(unix))] { let _ = m; Err(Error::Other("Experimental cursor requires Unix".into())) }
+}
+
+fn cursor_identity(file: &std::fs::File) -> Result<Vec<u64>> {
+    cursor_identity_metadata(file.metadata().map_err(err("Cursor file identity"))?)
+}
+
+impl ParquetCursor {
+    fn close(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.receivers.clear(); // Unblock producers before joining them.
+        self.tail.take();
+        for worker in self.workers.drain(..) { let _ = worker.join(); }
+        self.plan.take();
+        self.file.take();
+        self.closed = true;
+    }
+    fn next_batch(&mut self) -> Result<Option<RecordBatch>> {
+        if let Some(batch) = self.tail.take() { return Ok(Some(batch)); }
+        while self.group < self.plan.as_ref().unwrap().num_row_groups() {
+            let lane = self.group % self.receivers.len();
+            match self.receivers[lane].recv().map_err(err("Cursor worker stopped"))?
+                .map_err(Error::Other)? {
+                Some(batch) => return Ok(Some(batch)),
+                None => self.group += 1,
+            }
+        }
+        Ok(None)
+    }
+    fn fetch(&mut self, limit: usize) -> Result<Robj> {
+        if self.closed { return Err(Error::Other("Parquet cursor is closed".into())); }
+        let current = std::fs::metadata(&self.path).map_err(err("Cursor source disappeared"))?;
+        if cursor_identity_metadata(current)? != self.identity || cursor_identity(self.file.as_ref().unwrap())? != self.identity {
+            return Err(Error::Other("Parquet cursor source changed".into()));
+        }
+        let mut pieces = Vec::new();
+        let mut rows = 0;
+        let mut bytes = 0;
+        while rows < limit {
+            let Some(batch) = self.next_batch()? else { break; };
+            let take = (limit - rows).min(batch.num_rows());
+            bytes += batch.get_array_memory_size();
+            if bytes > 67108864 { return Err(Error::Other("Cursor batch exceeds 64 MiB".into())); }
+            if take < batch.num_rows() { self.tail = Some(batch.slice(take, batch.num_rows() - take)); }
+            pieces.push(batch.slice(0, take));
+            rows += take;
+        }
+        let plan = self.plan.as_ref().unwrap();
+        let kinds = output_kinds(plan, plan.fields.len(), false)?;
+        let mut expanded = rows.saturating_mul(kinds.len()).saturating_mul(8);
+        for batch in &pieces {
+            for (col, kind) in kinds.iter().enumerate() {
+                if is_string(kind) {
+                    let text = cast(batch.column(plan.batch_indices[col]), &DataType::Utf8)
+                        .map_err(err("Cursor string bounds"))?;
+                    let text = text.as_string::<i32>();
+                    for value in text.iter().flatten() {
+                        expanded = expanded.saturating_add(80 + value.len());
+                    }
+                }
+            }
+        }
+        if expanded > 67108864 { return Err(Error::Other("Cursor expanded batch exceeds 64 MiB".into())); }
+        let (vectors, pointers) = alloc_output(&kinds, rows);
+        let mut levels: Vec<Levels> = plan.fields.iter().map(|f| Levels::from_field(f)).collect();
+        let mut offset = 0;
+        for batch in &pieces {
+            for (col, kind) in kinds.iter().enumerate() {
+                let array = batch.column(plan.batch_indices[col]);
+                if is_string(kind) { fill_strings(kind, array, &vectors[col], offset, &mut levels[col])?; }
+                else { fill_numeric(kind, array, pointers[col], offset, f64::na()).map_err(Error::Other)?; }
+            }
+            offset += batch.num_rows();
+        }
+        let current = std::fs::metadata(&self.path).map_err(err("Cursor source disappeared"))?;
+        if cursor_identity_metadata(current)? != self.identity || cursor_identity(self.file.as_ref().unwrap())? != self.identity {
+            return Err(Error::Other("Parquet cursor source changed during fetch".into()));
+        }
+        self.delivered += rows;
+        let names: Vec<String> = plan.fields.iter().map(|f| f.name().clone()).collect();
+        finish_frame(vectors, &kinds, levels, Vec::new(), &names, rows)
+    }
+}
+
+impl Drop for ParquetCursor { fn drop(&mut self) { self.close(); } }
+
+/// @keywords internal
+#[extendr]
+fn open_parquet_cursor_rust(path: &str, columns: Nullable<Vec<String>>, threads: i32)
+    -> Result<ExternalPtr<ParquetCursor>> {
+    if threads != 8 { return Err(Error::Other("Experimental cursor requires eight workers".into())); }
+    let file = std::fs::File::open(path).map_err(err("Cursor open"))?;
+    let identity = cursor_identity(&file)?;
+    let projection = match &columns { Nullable::NotNull(cols) => Some(cols.as_slice()), Nullable::Null => None };
+    let plan = std::sync::Arc::new(plan_parquet_read(path, projection).map_err(Error::Other)?);
+    output_kinds(&plan, plan.fields.len(), false)?;
+    let current = std::fs::File::open(path).map_err(err("Cursor source"))?;
+    if cursor_identity(&current)? != identity || cursor_identity(&file)? != identity {
+        return Err(Error::Other("Parquet cursor source changed during open".into()));
+    }
+    let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+    let decoder_starts = std::sync::Arc::new(AtomicUsize::new(0));
+    let mut cursor = ParquetCursor { plan: Some(plan.clone()), file: Some(file), path: path.into(), identity,
+        receivers: Vec::new(), workers: Vec::new(), cancelled: cancelled.clone(),
+        group: 0, tail: None, delivered: 0, closed: false, decoder_starts: decoder_starts.clone() };
+    for lane in 0..8 {
+        // Parquet's File ChunkReader uses seek on cloned descriptors. Each
+        // worker therefore needs an independent open-file description.
+        let owned = std::fs::File::open(path).map_err(err("Cursor worker file"))?;
+        if cursor_identity(&owned)? != cursor.identity {
+            return Err(Error::Other("Parquet cursor source changed during worker open".into()));
+        }
+        let plan = plan.clone();
+        let cancelled = cancelled.clone();
+        let decoder_starts = decoder_starts.clone();
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        cursor.receivers.push(receive);
+        let worker = std::thread::Builder::new().name(format!("parquet-cursor-{}", lane)).spawn(move || {
+            let produce = || -> std::result::Result<(), String> {
+                for group in (lane..plan.num_row_groups()).step_by(8) {
+                    if cancelled.load(Ordering::Acquire) { break; }
+                    let reader = plan.open_owned_row_group(owned.try_clone().map_err(|e| e.to_string())?, group)?;
+                    decoder_starts.fetch_add(1, Ordering::Relaxed);
+                    for batch in reader {
+                        if cancelled.load(Ordering::Acquire) { return Ok(()); }
+                        let batch = batch.map_err(|e| e.to_string())?;
+                        if batch.get_array_memory_size() > 67108864 { return Err("Cursor native batch exceeds 64 MiB".into()); }
+                        if send.send(Ok(Some(batch))).is_err() { return Ok(()); }
+                    }
+                    if send.send(Ok(None)).is_err() { return Ok(()); }
+                }
+                Ok(())
+            };
+            if let Err(error) = produce() { let _ = send.send(Err(error)); }
+        }).map_err(err("Cursor worker launch"))?;
+        cursor.workers.push(worker);
+    }
+    Ok(ExternalPtr::new(cursor))
+}
+
+/// @keywords internal
+#[extendr]
+fn fetch_parquet_cursor_rust(mut cursor: ExternalPtr<ParquetCursor>, rows: i32) -> Result<Robj> {
+    if rows < 1 || rows > 10000 { return Err(Error::Other("Cursor fetch requires 1..10000 rows".into())); }
+    let result = cursor.fetch(rows as usize);
+    if result.is_err() { cursor.close(); }
+    result
+}
+
+/// @keywords internal
+#[extendr]
+fn close_parquet_cursor_rust(mut cursor: ExternalPtr<ParquetCursor>) { cursor.close(); }
+
+/// @keywords internal
+#[extendr]
+fn parquet_cursor_info_rust(cursor: ExternalPtr<ParquetCursor>) -> Robj {
+    list!(rows = cursor.delivered as f64, workers = 8i32, queued_byte_limit = 536870912.0,
+        metadata_plans = 1i32, decoder_starts = cursor.decoder_starts.load(Ordering::Relaxed) as f64,
+        retained_file = cursor.file.is_some(), retained_metadata = cursor.plan.is_some(),
+        closed = cursor.closed).into_robj()
+}
+
+extendr_module! {
+    mod read;
+    fn open_parquet_cursor_rust;
+    fn fetch_parquet_cursor_rust;
+    fn close_parquet_cursor_rust;
+    fn parquet_cursor_info_rust;
+}
+
 /// How a Parquet column is materialised in R.
 enum Kind {
     Logical,

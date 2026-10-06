@@ -2,7 +2,7 @@
 % Please edit documentation in R/query.R
 \name{fetch_query_fast}
 \alias{fetch_query_fast}
-\title{Fetch One Bounded Query Batch}
+\title{Fetch One Bounded Arrow-Converted Query Batch}
 \usage{
 fetch_query_fast(result)
 }
@@ -10,13 +10,13 @@ fetch_query_fast(result)
 \item{result}{An open result handle.}
 }
 \value{
-A data frame, with at most 10,000 rows and 64 MiB expanded column
-payload. Zero rows marks exhaustion. This is a transfer bound, not a bound
-on upstream aggregation, sorting or the complete process.
+A data frame of 10,000 rows except the final partial batch; zero rows
+marks exhaustion. Expanded payload and resulting R objects are limited to
+64 MiB. Upstream engine allocations still need a whole-process guard.
 }
 \description{
-Returns primitive R columns. Supported types are boolean, integer, float,
-double and UTF-8 text. Large integer types are converted only when exactly
-representable as an R double. Temporal, nested, decimal and other unsupported
-types fail explicitly. An R integer missing-sentinel collision also fails.
+Coalesces native chunks in Arrow before conversion to R, preserving the
+established 10,000-row transfer size. Scalar types use Arrow's conversion
+rules, including 64-bit integers and temporal types. Nested output requires
+a separately qualified memory contract and is rejected.
 }

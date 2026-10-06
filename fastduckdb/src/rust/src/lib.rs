@@ -175,48 +175,5 @@ extendr_module! {
     fn clear_metadata_cache_rust;
     fn lazy_string_state_rust;
     use incremental;
-}
-
-// Register C entrypoints directly: R long jumps must not cross Rust stack frames.
-#[no_mangle]
-pub unsafe extern "C" fn fastduckdb_register_query_methods(info: *mut ffi::DllInfo) {
-    use extendr_api::metadata::{Arg, Func};
-    let mut metadata = get_fastduckdb_metadata();
-    extern "C" { fn fd_query_open(arg0: ffi::SEXP, arg1: ffi::SEXP) -> ffi::SEXP; }
-    metadata.functions.push(Func { doc: "", rust_name: "fd_query_open", mod_name: "fastduckdb", r_name: "fd_query_open", c_name: "fd_query_open",
-        args: (0..2).map(|_| Arg { name: "arg", arg_type: "SEXP", default: None }).collect(),
-        return_type: "SEXP", func_ptr: fd_query_open as *const u8, hidden: true, invisible: None });
-    extern "C" { fn fd_query_close(arg0: ffi::SEXP) -> ffi::SEXP; }
-    metadata.functions.push(Func { doc: "", rust_name: "fd_query_close", mod_name: "fastduckdb", r_name: "fd_query_close", c_name: "fd_query_close",
-        args: (0..1).map(|_| Arg { name: "arg", arg_type: "SEXP", default: None }).collect(),
-        return_type: "SEXP", func_ptr: fd_query_close as *const u8, hidden: true, invisible: None });
-    extern "C" { fn fd_query_valid(arg0: ffi::SEXP) -> ffi::SEXP; }
-    metadata.functions.push(Func { doc: "", rust_name: "fd_query_valid", mod_name: "fastduckdb", r_name: "fd_query_valid", c_name: "fd_query_valid",
-        args: (0..1).map(|_| Arg { name: "arg", arg_type: "SEXP", default: None }).collect(),
-        return_type: "SEXP", func_ptr: fd_query_valid as *const u8, hidden: true, invisible: None });
-    extern "C" { fn fd_query_interrupt(arg0: ffi::SEXP) -> ffi::SEXP; }
-    metadata.functions.push(Func { doc: "", rust_name: "fd_query_interrupt", mod_name: "fastduckdb", r_name: "fd_query_interrupt", c_name: "fd_query_interrupt",
-        args: (0..1).map(|_| Arg { name: "arg", arg_type: "SEXP", default: None }).collect(),
-        return_type: "SEXP", func_ptr: fd_query_interrupt as *const u8, hidden: true, invisible: None });
-    extern "C" { fn fd_query_send(arg0: ffi::SEXP, arg1: ffi::SEXP, arg2: ffi::SEXP) -> ffi::SEXP; }
-    metadata.functions.push(Func { doc: "", rust_name: "fd_query_send", mod_name: "fastduckdb", r_name: "fd_query_send", c_name: "fd_query_send",
-        args: (0..3).map(|_| Arg { name: "arg", arg_type: "SEXP", default: None }).collect(),
-        return_type: "SEXP", func_ptr: fd_query_send as *const u8, hidden: true, invisible: None });
-    extern "C" { fn fd_query_clear(arg0: ffi::SEXP) -> ffi::SEXP; }
-    metadata.functions.push(Func { doc: "", rust_name: "fd_query_clear", mod_name: "fastduckdb", r_name: "fd_query_clear", c_name: "fd_query_clear",
-        args: (0..1).map(|_| Arg { name: "arg", arg_type: "SEXP", default: None }).collect(),
-        return_type: "SEXP", func_ptr: fd_query_clear as *const u8, hidden: true, invisible: None });
-    extern "C" { fn fd_query_done(arg0: ffi::SEXP) -> ffi::SEXP; }
-    metadata.functions.push(Func { doc: "", rust_name: "fd_query_done", mod_name: "fastduckdb", r_name: "fd_query_done", c_name: "fd_query_done",
-        args: (0..1).map(|_| Arg { name: "arg", arg_type: "SEXP", default: None }).collect(),
-        return_type: "SEXP", func_ptr: fd_query_done as *const u8, hidden: true, invisible: None });
-    extern "C" { fn fd_query_fetch(arg0: ffi::SEXP) -> ffi::SEXP; }
-    metadata.functions.push(Func { doc: "", rust_name: "fd_query_fetch", mod_name: "fastduckdb", r_name: "fd_query_fetch", c_name: "fd_query_fetch",
-        args: (0..1).map(|_| Arg { name: "arg", arg_type: "SEXP", default: None }).collect(),
-        return_type: "SEXP", func_ptr: fd_query_fetch as *const u8, hidden: true, invisible: None });
-    extern "C" { fn fd_query_register(arg0: ffi::SEXP, arg1: ffi::SEXP, arg2: ffi::SEXP, arg3: ffi::SEXP) -> ffi::SEXP; }
-    metadata.functions.push(Func { doc: "", rust_name: "fd_query_register", mod_name: "fastduckdb", r_name: "fd_query_register", c_name: "fd_query_register",
-        args: (0..4).map(|_| Arg { name: "arg", arg_type: "SEXP", default: None }).collect(),
-        return_type: "SEXP", func_ptr: fd_query_register as *const u8, hidden: true, invisible: None });
-    extendr_api::register_call_methods(info, metadata);
+    use read;
 }
