@@ -47,7 +47,10 @@ fast_duckdb/
 
 `fast_duckdb_core` is the Aeneas verification target; its partition primitives are used by the
 writer for row-group and slice ranges. The crates sit inside the R package so that
-`R CMD build` produces a self-contained source tarball; the root `crates` symlink keeps the
+`R CMD build` includes those local crates in the source tarball; external Rust
+dependencies still need bootstrapping. For the published 0.2.0 Linux x86_64 build,
+use the [version-specific installation guide](docs/install-fastduckdb-0.2.0.md)
+and installer attached to the v0.2.0 release. The root `crates` symlink keeps the
 original paths working.
 
 ---
@@ -144,10 +147,12 @@ newer than the linker), point `SDKROOT` at an older SDK, e.g.
 
 ### 3. Install the R Package
 
-```bash
-R CMD INSTALL fastduckdb                 # from the repository
-R CMD build fastduckdb && R CMD INSTALL fastduckdb_0.1.0.tar.gz   # or from a source tarball
-```
+For the published **0.2.0 Linux x86_64** package, follow the
+[clean-install guide](docs/install-fastduckdb-0.2.0.md). Download the verified
+source archive and version-specific installer from the v0.2.0 release, then run
+the installer with a fresh build directory and separate R library. It fetches
+locked Rust dependencies before the package's offline compilation. Plain
+`R CMD INSTALL` without that bootstrap is insufficient on a clean machine.
 
 ### 4. Run Automated R Unit Tests
 
