@@ -157,7 +157,7 @@ source archive and version-specific installer from the v0.2.0 release, then run
 the installer with a fresh build directory and separate R library. It fetches
 locked Rust dependencies before the package's offline compilation. Plain
 `R CMD INSTALL` on the untouched 0.2.0 archive is insufficient on a clean machine.
-From a source checkout of `main` (commit e724f90 or later), `R CMD INSTALL fastduckdb`
+From a source checkout of the current `main` branch, `R CMD INSTALL fastduckdb`
 fetches the crates fixed in `Cargo.lock` online when no vendored sources are present.
 
 ### 4. Run Automated R Unit Tests
@@ -176,6 +176,13 @@ Rscript scripts/gc_torture_check.R        # R-API paths under gctorture()
 ### 6. View Package Documentation & Vignette
 
 See [fastduckdb/README.md](fastduckdb/README.md) and [fastduckdb/vignettes/fastduckdb-intro.Rmd](fastduckdb/vignettes/fastduckdb-intro.Rmd).
+
+---
+
+## Licence
+
+MIT, see [`LICENSE`](LICENSE). Third-party files and dependencies keep their own licences; see
+[`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).
 
 ---
 
