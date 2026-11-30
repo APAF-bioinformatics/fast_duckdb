@@ -1,3 +1,11 @@
+# fastduckdb 0.2.1
+
+Windows x86-64 is now a qualified platform for the native query scopes and the
+incremental Parquet writer, in addition to Linux x86_64. The writer's capability
+record and the query manifest name the platform they were built on
+(`windows_x86_64` or `linux_x86_64`), and `cargo_locked` now records whether the
+build passed `--locked`.
+
 # fastduckdb 0.2.0 — release candidate, not yet published
 
 fastduckdb can now own a DuckDB query connection as well as read and write
