@@ -38,10 +38,8 @@ test_that("a table written in several batches reads back identical and leaves on
   expect_identical(as.numeric(actual$value), expected$value)
   expect_identical(as.logical(actual$flag), expected$flag)
   expect_identical(as.character(actual$label), expected$label)
-  # an existing destination is refused, and the refused writer leaves nothing behind
-  writer <- open_parquet_writer_fast(make(1L, 0L), path)
-  append_parquet_writer_fast(writer, make(1L, 10L))
-  expect_error(close_parquet_writer_fast(writer))
+  # an existing destination is refused when the writer is opened, and nothing else is left behind
+  expect_error(open_parquet_writer_fast(make(1L, 0L), path), "destination exists")
   expect_identical(list.files(directory, all.files = TRUE, no.. = TRUE), "table.parquet")
 })
 
