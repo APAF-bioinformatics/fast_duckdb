@@ -234,15 +234,21 @@ if (requireNamespace("duckdb", quietly = TRUE) && requireNamespace("DBI", quietl
 The Rust code in `crates/fast_duckdb_core` is translated to Lean 4 with Charon and Aeneas
 (`formal/FastDuckDBFormal/Generated/FastDuckdbCore.lean`). The file
 `formal/FastDuckDBFormal/Generated/FastDuckdbCoreProofs.lean` states 25 theorems about
-that translation, with no `sorry`. They cover:
+that translation, with no `sorry`. Three of them (`nat_ceil_div_of_mod_eq_zero`,
+`nat_ceil_div_of_mod_ne_zero`, `nat_div_succ_le_of_mod_ne_zero`) are plain arithmetic
+lemmas about natural numbers, not properties of the package. The others state:
 
 - **Bitmap sizing (`bitmap.rs`)**: `calc_required_bytes` returns 0 for 0 bits and
   `(n + 7) / 8` otherwise, which covers `n` bits.
 - **Dictionary checks (`dictionary.rs`)**: index-in-bounds, capacity bound and fallback
   behaviour for zero rows.
-- **Chunk partitioning (`partition.rs`)**: the number of chunks (including the zero-row
-  and zero-batch cases), chunk start, end and length, and that a chunk end never exceeds
-  the total row count.
+- **Chunk partitioning (`partition.rs`)**: the number of chunks, including the zero-row
+  and zero-batch cases (`partition_calc_num_chunks_spec`, `partition_calc_num_chunks_zero_batch`,
+  `partition_calc_num_chunks_zero_rows`); the chunk start (`partition_chunk_start_val`); the
+  chunk end, which (under no-overflow preconditions) is either the total row count or start + batch size
+  (`partition_chunk_end_val`, `partition_chunk_end_le_total`); the chunk length only for a total
+  of 0 rows (`partition_chunk_len_zero_total`); and chunk-index validity for zero batch or zero
+  rows (`partition_is_valid_chunk_idx_zero_batch`, `partition_is_valid_chunk_idx_zero_rows`).
 - **Schema tags (`schema.rs`)**: numeric-tag classification, fixed byte sizes,
   projection bounds and valid tag codes.
 
