@@ -20,12 +20,12 @@ test_that("a table written in several batches reads back identical and leaves on
   dir.create(directory)
   on.exit(unlink(directory, recursive = TRUE), add = TRUE)
   path <- file.path(directory, "table.parquet")
-  make <- function(first, n) data.frame(
-    id = seq.int(first, length.out = n),
-    value = (seq.int(first, length.out = n) %% 97L) / 7,
-    flag = (seq.int(first, length.out = n) %% 3L) == 0L,
-    label = ifelse(seq.int(first, length.out = n) %% 5L == 0L, NA_character_, paste0("s", seq.int(first, length.out = n) %% 11L)),
-    stringsAsFactors = FALSE)
+  make <- function(first, n) {
+    i <- seq.int(first, length.out = n)
+    label <- paste0("s", i %% 11L)
+    label[i %% 5L == 0L] <- NA_character_
+    data.frame(id = i, value = (i %% 97L) / 7, flag = (i %% 3L) == 0L, label = label, stringsAsFactors = FALSE)
+  }
   writer <- open_parquet_writer_fast(make(1L, 0L), path)
   for (first in c(1L, 10001L, 20001L)) append_parquet_writer_fast(writer, make(first, if (first == 20001L) 5000L else 10000L))
   close_parquet_writer_fast(writer)
