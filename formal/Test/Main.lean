@@ -22,7 +22,7 @@ open FastDuckDBFormal.Proofs
 #print axioms bitmap_calc_required_bytes_covers
 
 -- ==============================================================================
--- 2. Dictionary & String Interning Verification (F6)
+-- 2. Dictionary Size Checks (F6)
 -- ==============================================================================
 #check dictionary_index_in_bounds
 #print axioms dictionary_index_in_bounds
