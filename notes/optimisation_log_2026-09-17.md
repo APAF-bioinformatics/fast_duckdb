@@ -56,6 +56,4 @@ under varying load, so compare rows within a table rather than across sessions.
 - **Packaging**: fixed — the crates now live in `fastduckdb/src/rust/crates` (root `crates` is a
   symlink), and a tarball from `R CMD build` installs and runs. Dependencies are resolved from
   crates.io at install time (no vendored sources or lockfile in the tarball yet).
-- **macOS SDK**: on this machine, linking requires `SDKROOT` pointing at MacOSX26.5.sdk.
-
-<!-- APAF Bioinformatics | R_is_for_Robot | Approved -->
+<!-- APAF Bioinformatics | optimisation_log_2026-09-17.md | Approved -->

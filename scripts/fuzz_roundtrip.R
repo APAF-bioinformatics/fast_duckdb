@@ -6,7 +6,7 @@
 # Writes random tables (mixed types, NA/NaN/Inf, Unicode, factors, dates) with random
 # codecs, row-group sizes and thread counts, then checks read-back, filtered reads, lazy
 # string subsetting, lazy rewrites and multi-file reads against base R. Failing cases are
-# saved as fuzz_fail_<n>.rds in /private/tmp/claude-502/-Users-ignatiuspang-Workings-2026-fast-duckdb/d916f564-bbd3-4c61-bec2-170759df264b/scratchpad (or the working directory).
+# saved as fuzz_fail_<n>.rds in the directory named by the environment variable SP (or the working directory when it is unset).
 #
 # <!-- APAF Bioinformatics | fuzz_roundtrip.R | Approved | 2026-09-17 -->
 # ==============================================================================

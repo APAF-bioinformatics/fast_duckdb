@@ -36,20 +36,21 @@ fast_duckdb/
 │   │   ├── read.rs             # Parallel Parquet -> data.frame reader
 │   │   ├── write.rs            # data.frame -> Parquet (per-row-group column building)
 │   │   └── lazy_strings.rs     # ALTREP lazy character vectors backed by Arrow
-│   ├── tests/testthat/         # ~120 unit & integration assertions
+│   ├── tests/testthat/         # R unit & integration tests (7 files)
 │   ├── vignettes/              # Intro vignette (Rmd and rendered HTML)
 │   └── README.md               # Package documentation and full benchmark table
 ├── benchmarks/                 # Speed and RSS benchmarks against DuckDB (DBI)
-├── notes/                      # Audit reports and optimisation notes
+├── notes/                      # Optimisation log
 ├── scripts/                    # Build, test, and formal verification runners
 └── references.md               # Registry of all external dependencies and URLs
 ```
 
 `fast_duckdb_core` is the Aeneas verification target; its partition primitives are used by the
 writer for row-group and slice ranges. The crates sit inside the R package so that
-`R CMD build` includes those local crates in the source tarball; external Rust
-dependencies still need bootstrapping. For the published 0.2.0 Linux x86_64 build,
-use the [version-specific installation guide](docs/install-fastduckdb-0.2.0.md)
+`R CMD build` includes those local crates in the source tarball. External Rust
+dependencies are not in the tarball: a build from a source checkout fetches the
+crates fixed in `Cargo.lock` from crates.io. For the published 0.2.0 Linux x86_64
+build, use the [version-specific installation guide](docs/install-fastduckdb-0.2.0.md)
 and installer attached to the v0.2.0 release. The root `crates` symlink keeps the
 original paths working.
 
@@ -57,7 +58,7 @@ original paths working.
 
 ## Key Features
 
-- **No Dependency on the R DuckDB / Arrow Packages**: A self-contained Rust engine compiled into the package via `extendr` (`duckdb`, `DBI` and `arrow` are only suggested for tests).
+- **No Dependency on the R DuckDB / Arrow Packages for Parquet I/O**: reading, writing and stream filtering run in a self-contained Rust engine compiled into the package via `extendr`. `duckdb`, `DBI`, `arrow` and `nanoarrow` are only suggested; the optional query interface (`open_query_fast()` and related functions, Linux x86_64 only) needs `duckdb` 1.5.5, `arrow` and `nanoarrow` (`fastduckdb/R/query.R`).
 - **Parallel, Low-Copy I/O**:
   - *Writes*: numeric columns are handed to the encoder without copying; each (row group, column) job builds and compresses its own data on a worker thread, including string copies and `NA` scans.
   - *Reads*: row groups (and column groups within them) are decoded in parallel straight into preallocated R vectors, with nulls patched 64 bits at a time.
@@ -131,19 +132,22 @@ Timings vary with machine load and disk throughput; full details and memory note
 ### 1. Build and Test the Rust Crates
 
 ```bash
-export SDKROOT=$(xcrun --show-sdk-path)
 cargo test --workspace
 ```
 
-Requires Rust ≥ 1.88. On macOS, if linking fails with `unknown architecture` (a CommandLineTools SDK
-newer than the linker), point `SDKROOT` at an older SDK, e.g.
-`/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`.
+Requires Rust ≥ 1.88. On macOS, if linking fails with `unknown architecture` (a
+CommandLineTools SDK newer than the linker), point `SDKROOT` at an older SDK
+(`export SDKROOT=<path to an older MacOSX*.sdk>`). The published build and the installation
+guide are for Linux x86_64 only.
 
 ### 2. Run Formal Verification (Lean 4 + Aeneas)
 
 ```bash
-./scripts/verify_aeneas.sh
+AENEAS_DIR=/path/to/aeneas ./scripts/verify_aeneas.sh
 ```
+
+`AENEAS_DIR` is a built Aeneas checkout (the script uses `charon/bin/charon`, `bin/aeneas` and
+`backends/lean` below it) and the script also needs `opam` and `lake`; see `scripts/verify_aeneas.sh`.
 
 ### 3. Install the R Package
 
@@ -152,7 +156,9 @@ For the published **0.2.0 Linux x86_64** package, follow the
 source archive and version-specific installer from the v0.2.0 release, then run
 the installer with a fresh build directory and separate R library. It fetches
 locked Rust dependencies before the package's offline compilation. Plain
-`R CMD INSTALL` without that bootstrap is insufficient on a clean machine.
+`R CMD INSTALL` on the untouched 0.2.0 archive is insufficient on a clean machine.
+From a source checkout of the current `main` branch, `R CMD INSTALL fastduckdb`
+fetches the crates fixed in `Cargo.lock` online when no vendored sources are present.
 
 ### 4. Run Automated R Unit Tests
 
@@ -170,6 +176,13 @@ Rscript scripts/gc_torture_check.R        # R-API paths under gctorture()
 ### 6. View Package Documentation & Vignette
 
 See [fastduckdb/README.md](fastduckdb/README.md) and [fastduckdb/vignettes/fastduckdb-intro.Rmd](fastduckdb/vignettes/fastduckdb-intro.Rmd).
+
+---
+
+## Licence
+
+MIT, see [`LICENSE`](LICENSE). Third-party files and dependencies keep their own licences; see
+[`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).
 
 ---
 

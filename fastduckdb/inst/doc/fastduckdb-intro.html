@@ -365,9 +365,10 @@ instantaneously via Rust’s RAII (Resource Acquisition Is Initialization)
 the exact millisecond variables leave scope.</li>
 <li><strong>Zero GC Accumulation</strong>: Intermediate table batches
 processed in Rust never enter R’s memory space.</li>
-<li><strong>Formally Verified</strong>: Core algorithmic operations
-(null bitmaps, chunk bounds, schema tags, dictionary interning) are
-machine-checked in Lean 4 via Aeneas.</li>
+<li><strong>Formally Specified</strong>: Theorems about small helper
+functions (bitmap sizing, chunk partitioning, schema tags,
+dictionary-size checks) are stated in Lean 4 over an Aeneas translation
+of the Rust code; see the package README.</li>
 <li><strong>DuckDB Compatibility</strong>: Generates standard Parquet
 files directly scannable by DuckDB SQL with zero format conversion.</li>
 </ul>

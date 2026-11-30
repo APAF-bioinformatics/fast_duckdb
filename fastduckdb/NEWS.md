@@ -6,7 +6,7 @@ record and the query manifest name the platform they were built on
 (`windows_x86_64` or `linux_x86_64`), and `cargo_locked` now records whether the
 build passed `--locked`.
 
-# fastduckdb 0.2.0 — release candidate, not yet published
+# fastduckdb 0.2.0
 
 fastduckdb can now own a DuckDB query connection as well as read and write
 Parquet data. Applications can run SQL and consume the result a small batch
@@ -28,14 +28,14 @@ The new query capability targets the pinned Linux x86_64 / DuckDB 1.5.5 runtime.
 It uses eight threads, a 12 GiB engine budget and no spill by default. Supported
 query output uses Arrow conversion for scalar numeric, logical, UTF-8 text,
 64-bit integer, decimal and temporal columns. Nested output types are rejected;
-the DIA adapter separately requires double quantities. The current public streaming
-API is deprecated upstream, so upgrades require adapter requalification.
+an application that registers its own native calculation may add further type
+requirements. The current public streaming API is deprecated upstream, so a
+DuckDB upgrade requires requalifying the query code.
 
 Also includes the previously qualified bounded incremental Parquet writer,
 with explicit append/finish/abort ownership and collision-safe publication.
 
-Validation and performance results must be attached before this candidate is
-published. No whole-DIA or cross-platform qualification is claimed here.
+No cross-platform qualification is claimed.
 
 Build manifests describe capabilities and source identities. They do not grant
 production qualification; applications must bind a successful qualification

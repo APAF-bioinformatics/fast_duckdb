@@ -45,7 +45,7 @@ theorem bitmap_calc_required_bytes_covers (n : Std.Usize) (h : n.val > 0)
 
 /-!
   ==============================================================================
-  Module 2: Dictionary & String Interning Verification (dictionary.rs)
+  Module 2: Dictionary Size Checks (dictionary.rs)
   ==============================================================================
 -/
 
