@@ -22,7 +22,8 @@ test_that("a table written in several batches reads back identical and leaves on
   path <- file.path(directory, "table.parquet")
   make <- function(first, n) {
     i <- seq.int(first, length.out = n)
-    label <- paste0("s", i %% 11L)
+    label <- character(length(i))
+    label[] <- paste0("s", i %% 11L) # paste0() of a zero-length vector is "s", so fill an empty vector instead
     label[i %% 5L == 0L] <- NA_character_
     data.frame(id = i, value = (i %% 97L) / 7, flag = (i %% 3L) == 0L, label = label, stringsAsFactors = FALSE)
   }
