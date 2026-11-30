@@ -1,15 +1,50 @@
 /* Public DuckDB C API query ownership. No R driver internals. MIT licensed. */
+#ifdef _WIN32
+/* windows.h before the R headers (NOGDI keeps its ERROR macro out); the engine is loaded by path, so the DuckDB
+ * declarations must not be dllimport (query_duckdb.h only takes their types). */
+#define WIN32_LEAN_AND_MEAN
+#define NOGDI
+#define NOMINMAX
+#include <windows.h>
+#define DUCKDB_STATIC_BUILD
+#endif
 #define R_NO_REMAP
 #include <R.h>
 #include <Rinternals.h>
 #include <R_ext/Rdynload.h>
-#if defined(__linux__) && defined(__x86_64__)
-#include <dlfcn.h>
+#if (defined(__linux__) || defined(_WIN32)) && defined(__x86_64__)
 #include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifdef _WIN32
+/* The Linux branch loads the engine with dlopen/dlsym/dlclose at two load sites and two unload sites. On Windows the
+ * same call sites use these wrappers: LoadLibraryW on the UTF-8 path converted to UTF-16, GetProcAddress, FreeLibrary
+ * (reference counted like dlopen/dlclose, so an engine already loaded by the duckdb package is shared, not duplicated). */
+#define RTLD_NOW 0
+#define RTLD_LOCAL 0
+static void *fd_dlopen(const char *utf8_path) {
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path, -1, NULL, 0);
+    if (count <= 0) return NULL;
+    wchar_t *wide = (wchar_t *)malloc((size_t)count * sizeof(wchar_t));
+    if (!wide) return NULL;
+    HMODULE module = NULL;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path, -1, wide, count) > 0) module = LoadLibraryW(wide);
+    free(wide);
+    return (void *)module;
+}
+static void *fd_dlsym(void *handle, const char *name) {
+    void (*symbol)(void) = (void (*)(void))GetProcAddress((HMODULE)handle, name);
+    return (void *)symbol;
+}
+static int fd_dlclose(void *handle) { return FreeLibrary((HMODULE)handle) ? 0 : 1; }
+#define dlopen(path, flags) fd_dlopen(path)
+#define dlsym(handle, name) fd_dlsym((handle), (name))
+#define dlclose(handle) fd_dlclose(handle)
+#else
+#include <dlfcn.h>
+#endif
 #include "query_duckdb.h"
 #include "arrow_abi.h"
 static __typeof__(&duckdb_open_ext) api_open_ext;
@@ -557,16 +592,16 @@ SEXP fd_query_register(SEXP pointer, SEXP package, SEXP symbol, SEXP owner) {
 }
 
 #else
-SEXP fd_query_open(SEXP arg0, SEXP arg1) { Rf_error("native query scopes require qualified Linux x86_64 runtime"); return R_NilValue; }
-SEXP fd_query_close(SEXP arg0) { Rf_error("native query scopes require qualified Linux x86_64 runtime"); return R_NilValue; }
-SEXP fd_query_valid(SEXP arg0) { Rf_error("native query scopes require qualified Linux x86_64 runtime"); return R_NilValue; }
-SEXP fd_query_interrupt(SEXP arg0) { Rf_error("native query scopes require qualified Linux x86_64 runtime"); return R_NilValue; }
-SEXP fd_query_send(SEXP arg0, SEXP arg1, SEXP arg2, SEXP arg3) { Rf_error("native query scopes require qualified Linux x86_64 runtime"); return R_NilValue; }
-SEXP fd_query_clear(SEXP arg0) { Rf_error("native query scopes require qualified Linux x86_64 runtime"); return R_NilValue; }
-SEXP fd_query_done(SEXP arg0) { Rf_error("native query scopes require qualified Linux x86_64 runtime"); return R_NilValue; }
-SEXP fd_query_fetch(SEXP arg0, SEXP arg1, SEXP arg2) { Rf_error("native query scopes require qualified Linux x86_64 runtime"); return R_NilValue; }
-SEXP fd_query_fetch_owned(SEXP arg0, SEXP arg1, SEXP arg2) { Rf_error("native query scopes require qualified Linux x86_64 runtime"); return R_NilValue; }
-SEXP fd_query_register(SEXP arg0, SEXP arg1, SEXP arg2, SEXP arg3) { Rf_error("native query scopes require qualified Linux x86_64 runtime"); return R_NilValue; }
+SEXP fd_query_open(SEXP arg0, SEXP arg1) { Rf_error("native query scopes require the qualified Linux or Windows x86_64 runtime"); return R_NilValue; }
+SEXP fd_query_close(SEXP arg0) { Rf_error("native query scopes require the qualified Linux or Windows x86_64 runtime"); return R_NilValue; }
+SEXP fd_query_valid(SEXP arg0) { Rf_error("native query scopes require the qualified Linux or Windows x86_64 runtime"); return R_NilValue; }
+SEXP fd_query_interrupt(SEXP arg0) { Rf_error("native query scopes require the qualified Linux or Windows x86_64 runtime"); return R_NilValue; }
+SEXP fd_query_send(SEXP arg0, SEXP arg1, SEXP arg2, SEXP arg3) { Rf_error("native query scopes require the qualified Linux or Windows x86_64 runtime"); return R_NilValue; }
+SEXP fd_query_clear(SEXP arg0) { Rf_error("native query scopes require the qualified Linux or Windows x86_64 runtime"); return R_NilValue; }
+SEXP fd_query_done(SEXP arg0) { Rf_error("native query scopes require the qualified Linux or Windows x86_64 runtime"); return R_NilValue; }
+SEXP fd_query_fetch(SEXP arg0, SEXP arg1, SEXP arg2) { Rf_error("native query scopes require the qualified Linux or Windows x86_64 runtime"); return R_NilValue; }
+SEXP fd_query_fetch_owned(SEXP arg0, SEXP arg1, SEXP arg2) { Rf_error("native query scopes require the qualified Linux or Windows x86_64 runtime"); return R_NilValue; }
+SEXP fd_query_register(SEXP arg0, SEXP arg1, SEXP arg2, SEXP arg3) { Rf_error("native query scopes require the qualified Linux or Windows x86_64 runtime"); return R_NilValue; }
 
-SEXP fd_query_append(SEXP a, SEXP b, SEXP c, SEXP d) { Rf_error("native query scopes require Linux x86_64"); return R_NilValue; }
+SEXP fd_query_append(SEXP a, SEXP b, SEXP c, SEXP d) { Rf_error("native query scopes require Linux or Windows x86_64"); return R_NilValue; }
 #endif
