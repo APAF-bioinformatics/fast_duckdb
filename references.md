@@ -17,6 +17,8 @@ This document records all external URLs referenced across the project.
 - **[13] Zenodo Research Repository**: https://zenodo.org
 - **[14] Zenodo Sandbox**: https://sandbox.zenodo.org
 - **[15] Zenodo GitHub Integration**: https://zenodo.org/account/settings/github/
+- **[16] fast_duckdb Zenodo Concept DOI (All Versions)**: https://doi.org/10.5281/zenodo.24682197
+- **[17] fast_duckdb v0.2.1 Zenodo Record**: https://zenodo.org/records/24682198
 
 <!-- APAF Bioinformatics | references.md | Approved | 2026-11-30 -->
 

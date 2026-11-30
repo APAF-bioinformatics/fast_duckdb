@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software or formalization, please cite it as below."
 title: "fast_duckdb: High-Performance, Formally Verified DuckDB & Parquet Engine for R"
 version: "0.2.1"
-# doi: 10.5281/zenodo.XXXXXXX  # Populate with permanent Concept DOI after publishing
+doi: 10.5281/zenodo.24682197
 date-released: "2026-11-30"
 url: "https://github.com/APAF-bioinformatics/fast_duckdb"
 repository-code: "https://github.com/APAF-bioinformatics/fast_duckdb"

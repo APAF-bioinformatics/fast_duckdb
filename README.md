@@ -3,6 +3,7 @@
 [![APAF Bioinformatics](https://img.shields.io/badge/APAF-Bioinformatics-blue.svg)](references.md)
 [![Lean 4 Verified](https://img.shields.io/badge/Formal%20Verification-Lean%204%20%7C%20Aeneas-brightgreen.svg)](references.md)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](references.md)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24682197.svg)](https://doi.org/10.5281/zenodo.24682197)
 
 An independent columnar storage engine for R. Parquet reads, writes and multi-file stream filters run in
 a parallel Rust engine (`arrow`/`parquet` crates via `extendr`), producing standard Parquet files that
