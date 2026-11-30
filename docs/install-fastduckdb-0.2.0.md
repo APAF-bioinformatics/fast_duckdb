@@ -22,7 +22,7 @@ Downloads occur only during installation, never during scientific execution.
 
 ## Download and install
 
-For the private repository, authenticate GitHub CLI using your existing account:
+Download the two release assets with the GitHub CLI (or from the release page in a browser):
 
 ```bash
 mkdir fastduckdb-0.2.0-download
@@ -46,5 +46,5 @@ reusing it silently; a retry requires a different fresh directory.
 
 This additive recipe does not replace or modify the v0.2.0 tag or source archive.
 A successful clean build establishes installation and API compatibility, not
-automatic transfer of MultiScholaR's exact-binary performance qualification.
-Use its retained qualified library for the existing PERF-108 measurements.
+performance qualification of the resulting binary; any application that depends on
+specific performance or memory behaviour must requalify its own build.
