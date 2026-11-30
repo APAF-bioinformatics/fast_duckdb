@@ -13,13 +13,15 @@ queryNativeSymbol <- function(name) {
 #' Owns an in-memory DuckDB connection using the installed DuckDB public C API.
 #' The query engine uses eight threads, a 12 GiB engine limit and no spill.
 #' Engine limits do not replace a whole-process memory guard. Unsigned extension
-#' loading is disabled. Only the qualified Linux x86_64 runtime is admitted.
+#' loading is disabled. Only the qualified Linux x86_64 and Windows x86-64 runtimes are admitted.
 #' @return An owned external pointer; close with close_query_fast().
 #' @export
 open_query_fast <- function() {
-  if (!identical(Sys.info()[["sysname"]], "Linux") ||
-      !identical(Sys.info()[["machine"]], "x86_64"))
-    stop("native query scopes require Linux x86_64")
+  sysname <- Sys.info()[["sysname"]]
+  machine <- Sys.info()[["machine"]]
+  if (!((identical(sysname, "Linux") && identical(machine, "x86_64")) ||
+        (identical(sysname, "Windows") && machine %in% c("x86-64", "x86_64"))))
+    stop("native query scopes require Linux or Windows x86_64")
   if (!requireNamespace("duckdb", quietly = TRUE) ||
       !identical(as.character(utils::packageVersion("duckdb")), "1.5.5"))
     stop("native query scopes require the qualified DuckDB 1.5.5 package")

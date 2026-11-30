@@ -13,5 +13,5 @@ An owned external pointer; close with close_query_fast().
 Owns an in-memory DuckDB connection using the installed DuckDB public C API.
 The query engine uses eight threads, a 12 GiB engine limit and no spill.
 Engine limits do not replace a whole-process memory guard. Unsigned extension
-loading is disabled. Only the qualified Linux x86_64 runtime is admitted.
+loading is disabled. Only the qualified Linux x86_64 and Windows x86-64 runtimes are admitted.
 }
