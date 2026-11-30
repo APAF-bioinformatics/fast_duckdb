@@ -2,10 +2,12 @@
 # ==============================================================================
 # Fast DuckDB / Parquet Engine: Master Automated Unit Test Suite
 #
+# Optional: on macOS, export SDKROOT first if linking fails with the default SDK.
+#
 # Runs:
 #  1. Rust pure core unit tests (fast_duckdb_core)
 #  2. Rust engine integration tests (fast_duckdb_engine)
-#  3. Lean 4 formal machine-checked proofs via Aeneas (FastDuckDBFormal)
+#  3. Lean 4 formal proofs via Aeneas (FastDuckDBFormal); needs AENEAS_DIR, see verify_aeneas.sh
 #  4. R package unit tests via testthat (fastduckdb)
 #  5. DuckDB SQL & memory benchmark suite
 #
@@ -16,8 +18,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-
-export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
 
 echo "======================================================================"
 echo "    Fast DuckDB / Parquet: Master Automated Unit Test Suite          "
@@ -38,13 +38,13 @@ echo "    ✓ All Rust engine unit & integration tests passed."
 echo ""
 echo ">>> [Phase 3/5] Running Aeneas Formal Verification & Lean 4 Proofs..."
 "${ROOT_DIR}/scripts/verify_aeneas.sh"
-echo "    ✓ All 12 formal Lean 4 theorems verified with zero sorry."
+echo "    ✓ Lean 4 verification script finished."
 
 echo ""
 echo ">>> [Phase 4/5] Running R Package Unit Tests (fastduckdb / testthat)..."
 cd "${ROOT_DIR}"
 Rscript -e 'testthat::test_dir("fastduckdb/tests/testthat")'
-echo "    ✓ All R unit tests passed (62 assertions)."
+echo "    ✓ All R unit tests passed."
 
 echo ""
 echo ">>> [Phase 5/5] Running Performance, Memory & DuckDB SQL Interop Suite..."
