@@ -12,6 +12,8 @@ This document records all external URLs referenced across the project.
 - **[8] Charon LLBC Compiler**: https://github.com/AeneasVerif/charon
 - **[9] extendr Project**: https://extendr.github.io
 - **[10] fast_duckdb Repository**: https://github.com/APAF-bioinformatics/fast_duckdb
+- **[11] qs2 GitHub Repository**: https://github.com/qsbase/qs2
+- **[12] qs2 CRAN Package**: https://cran.r-project.org/web/packages/qs2/index.html
 
-<!-- APAF Bioinformatics | references.md | Approved | 2026-09-16 -->
+<!-- APAF Bioinformatics | references.md | Approved | 2026-09-18 -->
 
