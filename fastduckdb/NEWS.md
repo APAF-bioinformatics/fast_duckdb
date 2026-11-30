@@ -1,3 +1,18 @@
+# fastduckdb 0.2.1
+
+- Fixed clean source-checkout installation so `configure` passes `--offline` to
+  Cargo only when a vendor directory or `vendor.tar.xz` is configured, and
+  otherwise fetches locked crate versions with `--locked`.
+- Added root MIT `LICENSE`, `THIRD_PARTY_NOTICES`, vendored Arrow C Data
+  Interface license/notice files, and `license = "MIT"` metadata across all
+  three Rust crates.
+- Audited public documentation, vignette, `NEWS.md`, and verification scripts so
+  platform support, dependencies, and Lean 4 theorem coverage are stated
+  accurately for public release.
+- Added Zenodo and citation metadata (`.zenodo.json`, `CITATION.cff`, and
+  `scripts/zenodo_deposit.py`) for automated release archiving.
+- No new runtime qualification beyond 0.2.0 is claimed.
+
 # fastduckdb 0.2.0
 
 fastduckdb can now own a DuckDB query connection as well as read and write

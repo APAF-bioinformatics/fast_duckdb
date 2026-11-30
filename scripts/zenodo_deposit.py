@@ -265,7 +265,7 @@ def main() -> None:
     parser.add_argument("--package", action="store_true", help="Package repository without uploading")
     parser.add_argument("--sandbox", action="store_true", help="Use Zenodo Sandbox environment (testing)")
     parser.add_argument("--publish", action="store_true", help="Publish immediately and mint permanent DOI")
-    parser.add_argument("--version", type=str, default="v0.2.0", help="Release version tag (default: v0.2.0)")
+    parser.add_argument("--version", type=str, default="v0.2.1", help="Release version tag (default: v0.2.1)")
     parser.add_argument("--token", type=str, default=None, help="Zenodo Personal Access Token")
     args = parser.parse_args()
 
