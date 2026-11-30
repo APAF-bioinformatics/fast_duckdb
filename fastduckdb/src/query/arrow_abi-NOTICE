@@ -1,0 +1,9 @@
+Apache Arrow
+Copyright 2016-2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+The file arrow_abi.h in this directory is the Apache Arrow C Data Interface
+header, distributed under the Apache License, Version 2.0 (the full text is in
+arrow_abi-LICENSE).
