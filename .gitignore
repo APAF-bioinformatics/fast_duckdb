@@ -26,3 +26,6 @@ fast_duckdb_core.llbc
 # OS files
 .DS_Store
 Thumbs.db
+
+# Packaging / Zenodo distribution artifacts
+dist/

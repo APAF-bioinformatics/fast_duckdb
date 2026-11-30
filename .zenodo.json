@@ -1,0 +1,43 @@
+{
+  "title": "fast_duckdb: High-Performance, Formally Verified DuckDB & Parquet Engine for R",
+  "upload_type": "software",
+  "description": "<p><strong>fast_duckdb</strong> (R package <code>fastduckdb</code>) is an independent, high-performance columnar storage and query engine for R built in Rust via <code>extendr</code> using the Apache <code>arrow</code> and <code>parquet</code> crates, alongside scoped DuckDB query execution through its public C interface.</p><h3>Key Capabilities:</h3><ul><li><strong>Parallel, Low-Copy Parquet I/O:</strong> Zero-copy numeric encoding, per-row-group parallel compression/decoding directly into preallocated R vectors, and ALTREP lazy character vectors backed by Arrow buffers.</li><li><strong>Filter Pushdown &amp; Multi-File Streaming:</strong> Row-group statistics skipping and Rust-level row filtering prior to R allocation, plus single-pass multi-file reads and stream filters.</li><li><strong>Scoped DuckDB Queries &amp; Incremental Writing (v0.2.0):</strong> Bounded batch transfer to R via Arrow C Data Interface, explicit connection/result lifetime ownership, native calculation registration, and atomic incremental Parquet writing.</li><li><strong>Lean 4 + Aeneas Formal Verification:</strong> 25 machine-checked theorems with zero <code>sorry</code> covering bitmap sizing, overflow-free chunk partitioning, schema tags, and dictionary heuristics.</li></ul>",
+  "creators": [
+    {
+      "name": "Pang, Ignatius",
+      "affiliation": "Australian Proteome Analysis Facility (APAF), Macquarie University, Sydney, Australia",
+      "orcid": "0000-0001-9703-5741"
+    },
+    {
+      "name": "Klare, William",
+      "affiliation": "Australian Proteome Analysis Facility (APAF), Macquarie University, Sydney, Australia",
+      "orcid": "0000-0002-1490-9704"
+    },
+    {
+      "name": "APAF Bioinformatics Collaborative",
+      "affiliation": "Australian Proteome Analysis Facility (APAF), Macquarie University, Sydney, Australia"
+    }
+  ],
+  "keywords": [
+    "R",
+    "Rust",
+    "DuckDB",
+    "Apache Parquet",
+    "Apache Arrow",
+    "extendr",
+    "Lean 4",
+    "Aeneas",
+    "formal verification",
+    "bioinformatics",
+    "columnar storage"
+  ],
+  "license": "MIT",
+  "access_right": "open",
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/APAF-bioinformatics/fast_duckdb",
+      "relation": "isSupplementTo",
+      "resource_type": "software"
+    }
+  ]
+}

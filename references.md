@@ -14,6 +14,9 @@ This document records all external URLs referenced across the project.
 - **[10] fast_duckdb Repository**: https://github.com/APAF-bioinformatics/fast_duckdb
 - **[11] qs2 GitHub Repository**: https://github.com/qsbase/qs2
 - **[12] qs2 CRAN Package**: https://cran.r-project.org/web/packages/qs2/index.html
+- **[13] Zenodo Research Repository**: https://zenodo.org
+- **[14] Zenodo Sandbox**: https://sandbox.zenodo.org
+- **[15] Zenodo GitHub Integration**: https://zenodo.org/account/settings/github/
 
-<!-- APAF Bioinformatics | references.md | Approved | 2026-09-18 -->
+<!-- APAF Bioinformatics | references.md | Approved | 2026-11-30 -->
 
