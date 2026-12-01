@@ -102,12 +102,14 @@ was not kept.
 ### Prerequisites
 - R (>= 4.2), as declared in `DESCRIPTION`
 - Rust toolchain (`cargo` and `rustc` >= 1.88.0) and `xz`
-- Query interface (`open_query_fast()` and related functions), optional: Linux x86_64 only,
-  with the R packages `duckdb` 1.5.5, `arrow` and `nanoarrow` installed. The query
-  interface refuses to open anywhere else (`R/query.R`).
+- Query interface (`open_query_fast()` and related functions), optional: Linux x86_64 and
+  Windows x86-64 (R reports the machine as `x86-64` there), with the R packages `duckdb`
+  1.5.5, `arrow` and `nanoarrow` installed. The query interface refuses to open anywhere
+  else (`R/query.R`). The experimental cursor (`open_parquet_cursor_fast()`) requires Unix.
 
 The Parquet functions have no platform check in the R code, but the build manifest of the
-incremental writer marks only Linux x86_64 as supported (`tools/config.R`). The benchmarks
+incremental writer marks only Linux x86_64 and Windows x86-64 as supported (`tools/config.R`;
+continuous integration builds and tests both). The benchmarks
 in Section 2 were measured on an Apple Silicon Mac; the only build with an installation guide
 in this repository is Linux x86_64
 (see [`docs/install-fastduckdb-0.2.0.md`](../docs/install-fastduckdb-0.2.0.md)). No other

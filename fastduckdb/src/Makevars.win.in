@@ -5,7 +5,7 @@ LIBDIR = $(TARGET_DIR)/$(TARGET)/@LIBDIR@
 STATLIB = $(LIBDIR)/libfastduckdb.a
 PKG_LIBS = -L$(LIBDIR) -lfastduckdb -lws2_32 -ladvapi32 -luserenv -lbcrypt -lntdll
 
-all: $(SHLIB) rust_clean
+all: $(SHLIB) query_module rust_clean
 
 .PHONY: $(STATLIB)
 
@@ -49,3 +49,9 @@ rust_clean: $(SHLIB)
 
 clean:
 	rm -Rf $(SHLIB) $(STATLIB) $(OBJECTS) $(TARGET_DIR) $(VENDOR_DIR)
+
+# The scoped query module is a second, separate DLL that the package loads with library.dynam(); it links only against R
+# (the DuckDB engine is loaded by path at run time). R CMD SHLIB writes it next to the package DLL, from where the install copies it.
+.PHONY: query_module
+query_module:
+	cd query && PKG_LIBS="@QUERY_LIBS@" "$(R_HOME)/bin$(R_ARCH_BIN)/Rcmd.exe" SHLIB -o "../fastduckdb_query$(SHLIB_EXT)" query.c query_init.c

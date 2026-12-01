@@ -1,5 +1,5 @@
 test_that("native query scopes preserve bounded primitive results and ownership", {
-  skip_if(Sys.info()[["sysname"]] != "Linux" || Sys.info()[["machine"]] != "x86_64")
+  skip_unless_query_platform()
   skip_if_not_installed("duckdb", "1.5.5")
   scope <- open_query_fast()
   on.exit(close_query_fast(scope))
@@ -61,7 +61,7 @@ test_that("native query scopes preserve bounded primitive results and ownership"
 })
 
 test_that("results retain scopes and failed registration does not poison a scope", {
-  skip_if(Sys.info()[["sysname"]] != "Linux" || Sys.info()[["machine"]] != "x86_64")
+  skip_unless_query_platform()
   skip_if_not_installed("duckdb", "1.5.5")
   scope <- open_query_fast()
   result <- send_query_fast(scope, "SELECT 42::INTEGER AS x")
@@ -82,7 +82,7 @@ test_that("results retain scopes and failed registration does not poison a scope
 })
 
 test_that("bound parameters and Arrow bulk loading preserve lookup values", {
-  skip_if(Sys.info()[["sysname"]] != "Linux" || Sys.info()[["machine"]] != "x86_64")
+  skip_unless_query_platform()
   skip_if_not_installed("duckdb", "1.5.5")
   scope <- open_query_fast()
   on.exit(close_query_fast(scope))

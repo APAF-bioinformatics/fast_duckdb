@@ -122,12 +122,18 @@ source_hashes <- vapply(source_paths, function(path) {
   substr(output, 1L, 64L)
 }, character(1))
 dir.create("inst", showWarnings = FALSE)
-saveRDS(list(schema = 1L, api = "incremental-parquet-v2", input_modes = "r_columns", platform = "linux_x86_64",
-  supported = identical(Sys.info()[["sysname"]], "Linux") && identical(Sys.info()[["machine"]], "x86_64"),
+# Qualified platforms: Linux x86_64, and Windows x86-64 (R reports the machine as "x86-64" there; "x86_64" is accepted too).
+sysname <- Sys.info()[["sysname"]]
+machine <- Sys.info()[["machine"]]
+qualified_linux <- identical(sysname, "Linux") && identical(machine, "x86_64")
+qualified_windows <- identical(sysname, "Windows") && machine %in% c("x86-64", "x86_64")
+platform_name <- if (qualified_windows) "windows_x86_64" else "linux_x86_64"
+saveRDS(list(schema = 1L, api = "incremental-parquet-v2", input_modes = "r_columns", platform = platform_name,
+  supported = qualified_linux || qualified_windows,
   upstream = "d78511504fbdb89fbf34bc26b22b3ff1524b0555", source_sha256 = source_hashes,
   columns = c("double", "integer", "logical", "character", "factor"),
   max_batch_rows = 10000L, max_batch_bytes = 67108864, max_threads = 8L,
-  cargo_locked = TRUE, rustc = system2("rustc", "--version", stdout = TRUE),
+  cargo_locked = !is_windows, rustc = system2("rustc", "--version", stdout = TRUE),
   cargo = system2("cargo", "--version", stdout = TRUE), r_version = R.version.string),
   "inst/incremental-manifest.rds", version = 3)
 
@@ -141,7 +147,7 @@ query_hashes <- vapply(query_paths, function(path) {
   substr(output, 1L, 64L)
 }, character(1))
 saveRDS(list(schema = 1L, api = "duckdb-c-scope-v1", registration_abi = 1L,
-  source_sha256 = query_hashes, duckdb_package = "1.5.5", platform = "linux_x86_64",
+  source_sha256 = query_hashes, duckdb_package = "1.5.5", platform = platform_name,
   max_batch_rows = 10000L, max_batch_bytes = 67108864, threads = 8L,
   engine_limit = "12GiB", spill = FALSE, unsigned_extensions = FALSE,
   streaming_api_deprecated = TRUE, qualified = FALSE,

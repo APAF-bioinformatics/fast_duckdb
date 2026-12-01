@@ -1,4 +1,5 @@
 test_that("persistent readers preserve physical order across row groups and release workers", {
+  skip_on_os("windows") # Experimental cursor requires Unix (by design in the Rust code)
   root <- tempfile("cursor-")
   dir.create(root)
   on.exit(unlink(root, recursive = TRUE))

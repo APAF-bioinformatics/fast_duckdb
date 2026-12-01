@@ -1,0 +1,89 @@
+# fastduckdb CI: build the package from a clean checkout and run its tests on the two qualified platforms
+# (Linux x86_64 and Windows x86-64). The compiler output of both builds is visible in this repository's own log.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  R_VERSION: "4.6.1"
+  RUST_VERSION: "1.99.1"
+  # The CRAN snapshot that serves duckdb 1.5.5, the one DuckDB version the query scopes are qualified for.
+  CRAN_SNAPSHOT: "2026-07-30"
+  NOT_CRAN: "true"
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ env.R_VERSION }}
+          rtools-version: "45"
+          use-public-rspm: false
+
+      - name: Rust ${{ env.RUST_VERSION }} (the GNU target on Windows, the one R links against)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            rustup toolchain install "$RUST_VERSION" --profile minimal --target x86_64-pc-windows-gnu
+          else
+            rustup toolchain install "$RUST_VERSION" --profile minimal
+          fi
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+          rustc +"$RUST_VERSION" --version; cargo +"$RUST_VERSION" --version
+
+      - name: Test dependencies from the dated CRAN snapshot (binaries)
+        shell: Rscript {0}
+        run: |
+          snapshot <- Sys.getenv("CRAN_SNAPSHOT")
+          repo <- if (.Platform$OS.type == "windows") sprintf("https://packagemanager.posit.co/cran/%s", snapshot) else
+            sprintf("https://packagemanager.posit.co/cran/__linux__/noble/%s", snapshot)
+          options(repos = c(CRAN = repo))
+          install.packages(c("duckdb", "DBI", "arrow", "nanoarrow", "testthat"),
+            type = if (.Platform$OS.type == "windows") "binary" else getOption("pkgType"))
+          stopifnot(identical(as.character(packageVersion("duckdb")), "1.5.5"))
+          cat("duckdb", as.character(packageVersion("duckdb")), "\n")
+
+      - name: Install fastduckdb from this checkout (full compiler output)
+        shell: bash
+        run: R CMD INSTALL --no-docs --no-multiarch fastduckdb
+
+      - name: The installed package carries the query module and both manifests for this platform
+        shell: Rscript {0}
+        run: |
+          libs <- list.files(system.file("libs", package = "fastduckdb"), recursive = TRUE)
+          cat("libs:", libs, "\n")
+          stopifnot(any(grepl("^(x64/)?fastduckdb_query[.](so|dll)$", libs)))
+          capability <- fastduckdb::parquet_writer_capabilities()
+          query <- readRDS(system.file("query-manifest.rds", package = "fastduckdb"))
+          cat("writer platform", capability$platform, "supported", capability$supported,
+              "cargo_locked", capability$cargo_locked, "; query platform", query$platform, "\n")
+          stopifnot(isTRUE(capability$supported), identical(capability$platform, query$platform))
+
+      - name: Tests
+        shell: Rscript {0}
+        run: |
+          library(testthat)
+          results <- test_dir("fastduckdb/tests/testthat", package = "fastduckdb", load_package = "installed",
+            reporter = "summary", stop_on_failure = TRUE)
+          df <- as.data.frame(results)
+          cat("tests", nrow(df), "failed", sum(df$failed), "skipped", sum(df$skipped), "errors", sum(df$error), "\n")
